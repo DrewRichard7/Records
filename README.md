@@ -305,7 +305,8 @@ Production runs on `rpiserver` (Raspberry Pi 5) using the files in `deploy/`:
 
 - `/home/andrew/records` — synced application code and `.venv` (read-only to the running service).
 - `/etc/records/records.env` — `root:root` `0600` environment file loaded via `EnvironmentFile=`. Must set `RECORDS_DB_PATH=/var/lib/records/records.db` and `RECORDS_COOKIE_SECURE=1` (plus `RECORDS_PASSWORD_HASH`, `RECORDS_SESSION_SECRET`, and optional SMTP/recovery variables; `uploads/` defaults to `/var/lib/records/uploads` next to `RECORDS_DB_PATH`).
-- `/var/lib/records/` — writable runtime data directory (`records.db` and `uploads/`), owned by `andrew`.
+- `/var/lib/records/` — writable runtime data directory (`records.db` and `uploads/`), owned by `andrew` (`0700`).
+- `/var/backups/records/` — local directory for ad-hoc `deploy/backup.sh` snapshots, owned by `andrew` (`0700`).
 - `/etc/sudoers.d/records-deploy` — narrow `NOPASSWD` rule allowing `andrew` to run `systemctl restart records.service` for non-interactive deploys.
 
 ### Ingress (Tailscale Service)

@@ -13,9 +13,10 @@ KEEP_DAYS="${KEEP_DAYS:-14}"
 
 DB_PATH="${RECORDS_DATA_DIR}/records.db"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+ARCHIVE_NAME="records-backup-${TIMESTAMP}.tar.gz"
 WORK_DIR="$(mktemp -d)"
-ARCHIVE_PATH="${BACKUP_DIR}/records-backup-${TIMESTAMP}.tar.gz"
-SHA_PATH="${ARCHIVE_PATH}.sha256"
+STAGE_DIR="${WORK_DIR}/stage"
+mkdir -p "${STAGE_DIR}"
 
 cleanup() {
   rm -rf "${WORK_DIR}"
@@ -27,20 +28,13 @@ if [[ ! -f "${DB_PATH}" ]]; then
   exit 1
 fi
 
-mkdir -p "${BACKUP_DIR}"
-chmod 700 "${BACKUP_DIR}"
+if [[ ! -d "${BACKUP_DIR}" ]]; then
+  mkdir -p "${BACKUP_DIR}"
+  chmod 700 "${BACKUP_DIR}"
+fi
 
-# 1. Atomic online SQLite backup + integrity verification
-# Uses sqlite3 CLI when present, falling back to Python stdlib sqlite3 (mode=ro URI).
-if command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 -init /dev/null "${DB_PATH}" ".timeout 5000" ".backup '${WORK_DIR}/records.db'"
-  INTEGRITY="$(sqlite3 -batch -init /dev/null "${WORK_DIR}/records.db" "PRAGMA integrity_check;")"
-  if [[ "${INTEGRITY}" != "ok" ]]; then
-    echo "ERROR: SQLite integrity_check failed: ${INTEGRITY}" >&2
-    exit 1
-  fi
-else
-  python3 - "${DB_PATH}" "${WORK_DIR}/records.db" <<'PY'
+# 1. Atomic online SQLite backup + integrity verification via Python stdlib sqlite3
+python3 - "${DB_PATH}" "${STAGE_DIR}/records.db" <<'PY'
 from pathlib import Path
 import sqlite3
 import sys
@@ -51,7 +45,8 @@ src_uri = f"file:{quote(str(src_path), safe='/')}?mode=ro"
 src = sqlite3.connect(src_uri, uri=True, timeout=5.0)
 dst = sqlite3.connect(sys.argv[2])
 try:
-    src.backup(dst)
+    with dst:
+        src.backup(dst)
     rows = dst.execute("PRAGMA integrity_check").fetchall()
     if rows != [("ok",)]:
         print(f"ERROR: SQLite integrity_check failed: {rows!r}", file=sys.stderr)
@@ -60,31 +55,33 @@ finally:
     dst.close()
     src.close()
 PY
-fi
 
 # 2. Copy uploaded attachments if present
 if [[ -d "${RECORDS_DATA_DIR}/uploads" ]]; then
-  cp -a "${RECORDS_DATA_DIR}/uploads" "${WORK_DIR}/uploads"
+  cp -a "${RECORDS_DATA_DIR}/uploads" "${STAGE_DIR}/uploads"
 fi
 
-# 3. Record metadata & pack with owner-only permissions (0600)
-printf 'backup_utc=%s\nsource_data_dir=%s\n' "${TIMESTAMP}" "${RECORDS_DATA_DIR}" > "${WORK_DIR}/MANIFEST.txt"
-tar -C "${WORK_DIR}" -czf "${ARCHIVE_PATH}" .
-chmod 600 "${ARCHIVE_PATH}"
+# 3. Record metadata, pack, checksum (basename), and move atomically with 0600 permissions
+printf 'backup_utc=%s\nsource_data_dir=%s\n' "${TIMESTAMP}" "${RECORDS_DATA_DIR}" > "${STAGE_DIR}/MANIFEST.txt"
+tar -C "${STAGE_DIR}" -czf "${WORK_DIR}/${ARCHIVE_NAME}" .
+chmod 600 "${WORK_DIR}/${ARCHIVE_NAME}"
 
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum "${ARCHIVE_PATH}" > "${SHA_PATH}"
+  (cd "${WORK_DIR}" && sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256")
 elif command -v shasum >/dev/null 2>&1; then
-  shasum -a 256 "${ARCHIVE_PATH}" > "${SHA_PATH}"
+  (cd "${WORK_DIR}" && shasum -a 256 "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256")
 else
   echo "ERROR: neither sha256sum nor shasum found" >&2
   exit 1
 fi
-chmod 600 "${SHA_PATH}"
+chmod 600 "${WORK_DIR}/${ARCHIVE_NAME}.sha256"
+
+mv "${WORK_DIR}/${ARCHIVE_NAME}" "${BACKUP_DIR}/${ARCHIVE_NAME}"
+mv "${WORK_DIR}/${ARCHIVE_NAME}.sha256" "${BACKUP_DIR}/${ARCHIVE_NAME}.sha256"
 
 # 4. Prune old backups beyond KEEP_DAYS
 if [[ "${KEEP_DAYS}" =~ ^[0-9]+$ ]] && [[ "${KEEP_DAYS}" -gt 0 ]]; then
   find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'records-backup-*.tar.gz*' -mtime "+${KEEP_DAYS}" -delete
 fi
 
-echo "OK: Created Records backup ${ARCHIVE_PATH}"
+echo "OK: Created Records backup ${BACKUP_DIR}/${ARCHIVE_NAME}"

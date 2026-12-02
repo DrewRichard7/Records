@@ -28,7 +28,8 @@ _resolves() {
 }
 
 if [[ -z "${PI_HOST:-}" ]]; then
-  for candidate in ${PI_HOST_CANDIDATES}; do
+  read -ra _candidates <<< "${PI_HOST_CANDIDATES}"
+  for candidate in "${_candidates[@]}"; do
     if _resolves "${candidate}"; then
       PI_HOST="${PI_USER}@${candidate}"
       break
@@ -51,13 +52,11 @@ echo "=== 1. Syncing Records app and deploy files to ${PI_HOST}:${PI_DIR} ==="
 # --delete on the Pi (no --delete-excluded), so nothing excluded here is removed remotely.
 # README.md is included because pyproject.toml sets `readme = "README.md"` for hatchling.
 if [[ -t 0 ]]; then
-  SSH_OPTS=(-t)
+  SSH_OPTS=()
   RSYNC_RSH_OPTS=()
-  SUDO_CMD="sudo"
 else
   SSH_OPTS=(-o BatchMode=yes)
   RSYNC_RSH_OPTS=(-e "ssh -o BatchMode=yes")
-  SUDO_CMD="sudo -n"
 fi
 
 rsync -avzR --delete ${RSYNC_RSH_OPTS[@]+"${RSYNC_RSH_OPTS[@]}"} \
@@ -65,14 +64,10 @@ rsync -avzR --delete ${RSYNC_RSH_OPTS[@]+"${RSYNC_RSH_OPTS[@]}"} \
   --exclude '**/__pycache__/' \
   --exclude '**/.pytest_cache/' \
   --exclude '**/.ruff_cache/' \
-  --exclude '.env' \
-  --exclude '.env.*' \
+  --exclude '.env*' \
   --exclude 'uploads/' \
   --exclude 'tmp/' \
-  --exclude '*.db' \
-  --exclude '*.db-wal' \
-  --exclude '*.db-shm' \
-  --exclude '*.db-journal' \
+  --exclude '*.db*' \
   --exclude '*.sqlite' \
   --exclude '*.sqlite3' \
   --exclude '*.pem' \
@@ -80,24 +75,37 @@ rsync -avzR --delete ${RSYNC_RSH_OPTS[@]+"${RSYNC_RSH_OPTS[@]}"} \
   src/ pyproject.toml uv.lock .python-version README.md LICENSE deploy/ "${PI_HOST}:${PI_DIR}/"
 
 echo "=== 2. Updating venv and restarting records.service on ${PI_HOST} ==="
-ssh "${SSH_OPTS[@]}" "${PI_HOST}" "set -eu
-  cd ${PI_DIR} && ~/.local/bin/uv sync --frozen --no-dev
-  chmod +x ${PI_DIR}/deploy/backup.sh
-  ${SUDO_CMD} systemctl restart records.service
-  healthy=0
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if curl -sf \"http://127.0.0.1:${PI_PORT}/login\" >/dev/null; then
-      healthy=1
-      break
-    fi
-    sleep 1
-  done
-  if [ \"\${healthy}\" -ne 1 ]; then
-    echo \"ERROR: Records failed health check on http://127.0.0.1:${PI_PORT}/login after 15s\" >&2
-    exit 1
+ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "${PI_HOST}" bash -s -- "${PI_DIR}" "${PI_PORT}" <<'REMOTE'
+set -euo pipefail
+pi_dir="$1"
+pi_port="$2"
+case "${pi_dir}" in
+  "~") pi_dir="${HOME}" ;;
+  "~/"*) pi_dir="${HOME}/${pi_dir#~/}" ;;
+esac
+
+cd "${pi_dir}"
+~/.local/bin/uv sync --frozen --no-dev
+chmod +x "${pi_dir}/deploy/backup.sh"
+if ! sudo -n /usr/bin/systemctl restart records.service; then
+  echo "ERROR: passwordless sudo restart failed; verify /etc/sudoers.d/records-deploy" >&2
+  exit 1
+fi
+
+healthy=0
+for _ in $(seq 1 15); do
+  if curl -sf --max-time 2 "http://127.0.0.1:${pi_port}/login" >/dev/null; then
+    healthy=1
+    break
   fi
-  ps -o pid,rss,comm -p \"\$(systemctl show -p MainPID --value records.service)\"
-  free -h
-"
+  sleep 1
+done
+if [[ "${healthy}" -ne 1 ]]; then
+  echo "ERROR: Records failed health check on http://127.0.0.1:${pi_port}/login after 15s" >&2
+  exit 1
+fi
+ps -o pid,rss,comm -p "$(systemctl show -p MainPID --value records.service)"
+free -h
+REMOTE
 
 echo "OK: Records deployed and healthy on ${PI_HOST}!"
