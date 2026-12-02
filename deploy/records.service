@@ -1,0 +1,45 @@
+[Unit]
+Description=Records personal collection web app (FastAPI + SQLite)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Matches the rpiserver deployment: code synced by deploy/deploy_pi.sh to
+# /home/andrew/records, runtime data (SQLite DB + uploads) in /var/lib/records.
+User=andrew
+WorkingDirectory=/home/andrew/records
+
+# Secrets and runtime configuration live in a root-owned 0600 file.
+# Must set RECORDS_DB_PATH=/var/lib/records/records.db and RECORDS_COOKIE_SECURE=1
+# (uploads default to /var/lib/records/uploads next to RECORDS_DB_PATH).
+EnvironmentFile=/etc/records/records.env
+
+# Invoke the venv uvicorn directly (not `uv run`) so it runs cleanly under
+# ProtectHome=read-only without writing to ~/.cache or the venv.
+# Strictly 1 worker for SQLite single-writer safety.
+# --proxy-headers + --forwarded-allow-ips=127.0.0.1 lets url_for('static', ...)
+# emit https:// URLs behind Tailscale Serve (svc:records :443 -> 127.0.0.1:8000).
+ExecStart=/home/andrew/records/.venv/bin/uvicorn records.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Raspberry Pi 5 (rpiserver, 8 GB RAM) guardrails — generous headroom for
+# uploads and metadata lookups while bounding runaway memory.
+MemoryHigh=384M
+MemoryMax=512M
+LimitNOFILE=4096
+
+# Filesystem & privilege hardening. Code lives under /home, so home is read-only
+# (not hidden); only /var/lib/records is writable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/records
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
