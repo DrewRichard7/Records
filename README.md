@@ -51,6 +51,10 @@ src/records/
   static/favicon.svg       # browser favicon
   static/apple-touch-icon.png
   static/site.webmanifest
+deploy/
+  records.service          # hardened systemd unit for rpiserver
+  deploy_pi.sh             # rsync + uv sync + restart + health check
+  backup.sh                # ad-hoc online SQLite + uploads snapshot
 ```
 
 ## Data model
@@ -288,6 +292,55 @@ On iPhone:
 4. Confirm the name `Records`.
 
 The home-screen shortcut should use the included Records icon.
+
+## rpiserver deployment
+
+Production runs on `rpiserver` (Raspberry Pi 5) using the files in `deploy/`:
+
+- `deploy/records.service` — hardened systemd unit running `/home/andrew/records/.venv/bin/uvicorn` directly on `127.0.0.1:8000` with `--workers 1` (SQLite single-writer safety), `--proxy-headers --forwarded-allow-ips=127.0.0.1` (so `url_for('static', ...)` emits `https://` URLs behind Tailscale Serve), memory guardrails (`MemoryHigh=384M`, `MemoryMax=512M`), `ProtectHome=read-only`, and `ReadWritePaths=/var/lib/records`.
+- `deploy/deploy_pi.sh` — one-command deploy script from a dev machine. Resolves `rpiserver` (Tailscale MagicDNS) or `rpiserver.local` (mDNS) unless `PI_HOST` is set, rsyncs app and deploy files (excluding `.venv/`, local `.env*`, databases, and `uploads/`), runs `uv sync --frozen --no-dev`, restarts `records.service`, and verifies `http://127.0.0.1:8000/login` responds before printing RSS memory.
+- `deploy/backup.sh` — ad-hoc online SQLite (`sqlite3 .backup` or Python `sqlite3.Connection.backup`) + `uploads/` snapshot script with `PRAGMA integrity_check`, owner-only `0600` `.tar.gz` + `.sha256` output, and retention pruning (`KEEP_DAYS=14`).
+
+### Host layout
+
+- `/home/andrew/records` — synced application code and `.venv` (read-only to the running service).
+- `/etc/records/records.env` — `root:root` `0600` environment file loaded via `EnvironmentFile=`. Must set `RECORDS_DB_PATH=/var/lib/records/records.db` and `RECORDS_COOKIE_SECURE=1` (plus `RECORDS_PASSWORD_HASH`, `RECORDS_SESSION_SECRET`, and optional SMTP/recovery variables; `uploads/` defaults to `/var/lib/records/uploads` next to `RECORDS_DB_PATH`).
+- `/var/lib/records/` — writable runtime data directory (`records.db` and `uploads/`), owned by `andrew`.
+- `/etc/sudoers.d/records-deploy` — narrow `NOPASSWD` rule allowing `andrew` to run `systemctl restart records.service` for non-interactive deploys.
+
+### Ingress (Tailscale Service)
+
+Records binds only to `127.0.0.1:8000` and is exposed solely through Tailscale Service `svc:records`, which terminates HTTPS on `:443` and proxies to loopback:
+
+```text
+https://records.<tailnet>.ts.net  ->  http://127.0.0.1:8000
+```
+
+Set `RECORDS_PUBLIC_URL=https://records.<tailnet>.ts.net` in `/etc/records/records.env` if password reset emails are enabled.
+
+### Deploying updates
+
+From your dev machine:
+
+```bash
+./deploy/deploy_pi.sh
+```
+
+Override the target host explicitly if needed:
+
+```bash
+PI_HOST=andrew@rpiserver ./deploy/deploy_pi.sh
+```
+
+### Backups on rpiserver
+
+Nightly off-host backups of `/var/lib/records` are handled by the host-owned `homelab-backup` restic job, so no per-app systemd backup timer is installed. To take an ad-hoc manual snapshot (for example, before a migration or maintenance):
+
+```bash
+/home/andrew/records/deploy/backup.sh
+```
+
+Override `RECORDS_DATA_DIR`, `BACKUP_DIR`, or `KEEP_DAYS` via environment variables if needed.
 
 ## Raspberry Pi deployment
 
