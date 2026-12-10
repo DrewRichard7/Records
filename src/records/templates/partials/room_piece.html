@@ -1,0 +1,39 @@
+{% from "partials/cover.html" import render_cover %}
+<section id="room-piece" class="room-stage" aria-live="polite">
+  {% if entry is none %}
+    <div class="room-empty">
+      <p class="terminal-prompt">&gt; nothing on the turntable</p>
+      <p class="muted">This shelf is quiet. Add a record to start the room.</p>
+      <a class="button" href="/entries/new{% if selected_category_id %}?category_id={{ selected_category_id }}{% endif %}">Add an entry</a>
+    </div>
+  {% else %}
+    {% set kind = entry_visual_kind(entry) %}
+    <div class="room-object room-object-{{ kind }}">
+      {% if kind == "vinyl" %}
+        <div class="room-vinyl">
+          <span class="vinyl-disc" aria-hidden="true"><span class="vinyl-label"></span></span>
+          <a class="room-sleeve room-sleeve-square" href="/entries/{{ entry.id }}" aria-label="Open {{ entry.title }}">{{ render_cover(entry, kind, "lg") }}</a>
+        </div>
+      {% elif kind == "book" %}
+        <a class="room-sleeve room-sleeve-book" href="/entries/{{ entry.id }}" aria-label="Open {{ entry.title }}">{{ render_cover(entry, kind, "lg") }}</a>
+      {% else %}
+        <a class="room-sleeve sheet" href="/entries/{{ entry.id }}" aria-label="Open {{ entry.title }}">{{ render_cover(entry, kind, "lg") }}</a>
+      {% endif %}
+    </div>
+    <div class="room-caption">
+      <p class="room-registration">{{ entry.category.name }} · #{{ "%03d"|format(entry.id) }}</p>
+      <h2 class="room-title">{{ entry.title }}</h2>
+      {% if entry.creator %}<p class="room-creator muted">{{ entry.creator }}</p>{% endif %}
+      {% set tags = split_tags(entry.tags) %}
+      {% if tags %}
+        <div class="tag-strip compact">
+          {% for tag in tags %}<a class="tag" href="/search?tag={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
+        </div>
+      {% endif %}
+      <div class="room-actions">
+        <button class="button secondary room-flip" type="button" hx-get="/listening-room/spotlight?exclude_id={{ entry.id }}{% if selected_category_id %}&category_id={{ selected_category_id }}{% endif %}" hx-target="#room-piece" hx-swap="outerHTML"{% if not can_flip %} disabled{% endif %}>FLIP NEXT ↻</button>
+        <a class="button room-open" href="/entries/{{ entry.id }}">OPEN ↗</a>
+      </div>
+    </div>
+  {% endif %}
+</section>

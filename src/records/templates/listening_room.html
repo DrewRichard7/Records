@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Listening Room - Records{% endblock %}
+{% block content %}
+<div class="view-head">
+  <p class="terminal-prompt">&gt; listening room</p>
+  <nav class="shelf-pills" aria-label="Filter by shelf">
+    <a class="shelf-pill" href="/listening-room"{% if not selected_category_id %} aria-current="page"{% endif %}>All</a>
+    {% for cat, count in shelves %}
+      <a class="shelf-pill" href="/listening-room?category_id={{ cat.id }}"{% if selected_category_id == cat.id %} aria-current="page"{% endif %}>{{ cat.name }}</a>
+    {% endfor %}
+  </nav>
+</div>
+
+{% include "partials/room_piece.html" %}
+
+{% if shelves %}
+<section class="drawer-section">
+  <h2 class="view-subhead">The drawers</h2>
+  <ol class="drawer-list">
+    {% for cat, count in shelves %}
+      {% set covers = cover_urls.get(cat.id, []) %}
+      <li>
+        <a class="drawer-row" href="/categories/{{ cat.id }}">
+          <span class="drawer-index">{{ "%02d"|format(loop.index) }}</span>
+          <span class="drawer-name">
+            <strong>{{ cat.name }}</strong>
+            <span class="muted">{{ count }} {{ 'entry' if count == 1 else 'entries' }}</span>
+          </span>
+          <span class="drawer-slivers" aria-hidden="true">
+            {% for url in covers[:3] %}
+              {% if is_safe_http_url(url) %}<span class="drawer-sliver"><img src="{{ url }}" alt="" loading="lazy" decoding="async"></span>{% endif %}
+            {% else %}
+              {% if count %}<span class="drawer-sliver drawer-sliver-blank">{{ "PDF" if "doc" in cat.name|lower or "paper" in cat.name|lower or "file" in cat.name|lower else count }}</span>{% endif %}
+            {% endfor %}
+          </span>
+        </a>
+      </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+{% endblock %}

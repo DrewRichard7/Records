@@ -2,19 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}Records{% endblock %}</title>
   <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{{ url_for('static', path='apple-touch-icon.png') }}">
   <link rel="manifest" href="{{ url_for('static', path='site.webmanifest') }}">
   <meta name="theme-color" content="#151925">
   <meta name="apple-mobile-web-app-title" content="Records">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <script src="{{ url_for('static', path='js/theme-init.js') }}?v=1"></script>
-  <link rel="stylesheet" href="{{ url_for('static', path='css/records.css') }}?v=floating-theme-2">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/records.css') }}?v=archive-views-1">
   <script src="{{ url_for('static', path='js/htmx.min.js') }}?v=2.0.4" defer></script>
-  <script src="{{ url_for('static', path='js/records.js') }}?v=floating-theme-2" defer></script>
+  <script src="{{ url_for('static', path='js/records.js') }}?v=archive-views-1" defer></script>
 </head>
-<body>
+{% set current_path = request.scope.get("path", "") %}
+{% set auth_page = current_path in ["/login", "/forgot-password", "/reset-password"] %}
+<body{% if not auth_page %} class="has-dock"{% endif %}>
   <header class="topbar command-topbar">
     <button class="icon-button menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="main-menu" data-menu-toggle>☰</button>
     <a class="archive-mark" href="/">
@@ -29,14 +33,32 @@
       <a class="button secondary" href="/categories">Categories</a>
       <a class="button secondary" href="/stats">Stats</a>
       <a class="button secondary" href="/search" data-open-search>Search</a>
+      <div class="menu-views-group">
+        <p class="caption">Views</p>
+        <a class="button secondary" href="/listening-room">Listening Room</a>
+        <a class="button secondary" href="/broadsheet">Broadsheet</a>
+        <a class="button secondary" href="/shelf">Spine Shelf</a>
+      </div>
       <div class="theme-menu-group">
         <p class="caption">Mode</p>
         <div class="segmented theme-mode-control" aria-label="Color mode">
           <button type="button" data-theme-mode-option="dark" aria-pressed="true">Dark</button>
           <button type="button" data-theme-mode-option="light" aria-pressed="false">Light</button>
         </div>
+        <label class="caption theme-scheme-label" for="theme-scheme">Theme</label>
+        <select id="theme-scheme" aria-label="Theme scheme" data-theme-scheme>
+          <option value="default">Default</option>
+          <option value="tokyonight">Tokyonight</option>
+          <option value="gruvbox">Gruvbox</option>
+          <option value="ravelry">Ravelry</option>
+          <option value="miasma">Miasma</option>
+          <option value="zen">Zen</option>
+          <option value="rose-pine">Rose Pine</option>
+          <option value="everforest">Everforest</option>
+          <option value="newspaper">Newspaper</option>
+        </select>
       </div>
-      {% if request.url.path not in ["/login", "/forgot-password", "/reset-password"] %}
+      {% if not auth_page %}
         <form action="/logout" method="post">
           <button class="button secondary" type="submit">Log out</button>
         </form>
@@ -61,25 +83,13 @@
   <main class="container">
     {% block content %}{% endblock %}
   </main>
-  <nav class="floating-action-menu" aria-label="Quick actions" data-floating-actions>
-    <a class="floating-action-item action-new-entry" href="/entries/new">New entry</a>
-    <a class="floating-action-item action-new-category" href="/categories/new">New category</a>
-    <a class="floating-action-item action-home" href="/">Home</a>
-    <a class="floating-action-item action-search" href="/search" data-open-search>Search</a>
-    <select class="floating-action-item action-theme" id="theme-scheme" aria-label="Theme scheme" data-theme-scheme>
-      <option value="default">Default</option>
-      <option value="tokyonight">Tokyonight</option>
-      <option value="gruvbox">Gruvbox</option>
-      <option value="ravelry">Ravelry</option>
-      <option value="miasma">Miasma</option>
-      <option value="zen">Zen</option>
-      <option value="rose-pine">Rose Pine</option>
-      <option value="everforest">Everforest</option>
-      <option value="newspaper">Newspaper</option>
-    </select>
-    <button class="floating-action-toggle" type="button" aria-label="Open quick actions" aria-expanded="false" data-floating-actions-toggle>
-      <img src="{{ url_for('static', path='apple-touch-icon.png') }}" alt="">
-    </button>
+  {% if not auth_page %}
+  <nav class="dock" aria-label="Quick navigation">
+    <a class="dock-item" href="/"{% if current_path == "/" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌂</span><span class="dock-label">Home</span></a>
+    <a class="dock-item" href="/search" data-open-search{% if current_path == "/search" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌕</span><span class="dock-label">Search</span></a>
+    <a class="dock-item" href="/categories"{% if current_path.startswith("/categories") or current_path in ["/shelf", "/listening-room", "/broadsheet"] %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">≡</span><span class="dock-label">Shelves</span></a>
+    <a class="dock-item dock-add" href="/entries/new"{% if current_path == "/entries/new" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">+</span><span class="dock-label">Add</span></a>
   </nav>
+  {% endif %}
 </body>
 </html>

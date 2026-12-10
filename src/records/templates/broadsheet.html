@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "partials/cover.html" import render_cover %}
+{% block title %}Broadsheet - Records{% endblock %}
+{% block content %}
+<article class="broadsheet">
+  <header class="broadsheet-masthead">
+    <p class="broadsheet-title">RECORDS</p>
+    <p class="broadsheet-meta">PRIVATE CATALOG · {{ entry_count }} ENTR{{ 'Y' if entry_count == 1 else 'IES' }} · {{ today_label|upper }}</p>
+  </header>
+
+  {% include "partials/table_feature.html" %}
+
+  <div class="broadsheet-columns">
+    <section class="broadsheet-ledger" aria-labelledby="ledger-head">
+      <h2 class="broadsheet-section-head" id="ledger-head">The Ledger</h2>
+      {% if shelves %}
+        <ol class="ledger-list">
+          {% for cat, count in shelves %}
+            <li>
+              <a class="ledger-row" href="/categories/{{ cat.id }}">
+                <span class="ledger-index">{{ "%02d"|format(loop.index) }}</span>
+                <span class="ledger-name">{{ cat.name }}</span>
+                <span class="ledger-leader" aria-hidden="true"></span>
+                <span class="ledger-count">{{ count }}</span>
+              </a>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="muted">No shelves yet. <a href="/categories/new">Open one →</a></p>
+      {% endif %}
+    </section>
+
+    <section class="broadsheet-acquisitions" aria-labelledby="acq-head">
+      <h2 class="broadsheet-section-head" id="acq-head">Recent Acquisitions</h2>
+      {% if recent %}
+        <ul class="contact-sheet">
+          {% for item in recent[:4] %}
+            <li>
+              <a class="contact-frame" href="/entries/{{ item.id }}">
+                {{ render_cover(item, None, "sm") }}
+                <span class="contact-caption">
+                  <span class="contact-number">#{{ "%03d"|format(item.id) }}</span>
+                  <strong>{{ item.title }}</strong>
+                  {% if item.creator %}<span class="muted">{{ item.creator }}</span>{% endif %}
+                </span>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">Nothing acquired yet.</p>
+      {% endif %}
+    </section>
+  </div>
+</article>
+{% endblock %}

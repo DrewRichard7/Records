@@ -1,0 +1,27 @@
+{% from "partials/cover.html" import render_cover %}
+{% if selected_entry is none %}
+  <div class="spine-inspect spine-inspect-empty">
+    <p class="terminal-prompt">&gt; empty plank</p>
+    <p class="muted">No spines here yet.</p>
+    <a class="button" href="/entries/new">Add an entry</a>
+  </div>
+{% else %}
+  <article class="spine-inspect">
+    <a class="spine-inspect-cover" href="/entries/{{ selected_entry.id }}" aria-label="Open {{ selected_entry.title }}">{{ render_cover(selected_entry, None, "md") }}</a>
+    <div class="spine-inspect-text">
+      <p class="room-registration">{{ selected_entry.category.name }} · #{{ "%03d"|format(selected_entry.id) }}</p>
+      <h2 class="spine-inspect-title">{{ selected_entry.title }}</h2>
+      {% if selected_entry.creator %}<p class="muted">{{ selected_entry.creator }}</p>{% endif %}
+      {% set tags = split_tags(selected_entry.tags) %}
+      {% if tags %}
+        <div class="tag-strip compact">
+          {% for tag in tags %}<a class="tag" href="/search?tag={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
+        </div>
+      {% endif %}
+    </div>
+    <div class="room-actions spine-inspect-actions">
+      <a class="button" href="/entries/{{ selected_entry.id }}">OPEN →</a>
+      <button class="button secondary" type="button" hx-get="/shelf/random?category_id={{ selected_entry.category_id }}&exclude_id={{ selected_entry.id }}" hx-target="#spine-card" hx-swap="innerHTML">PULL RANDOM ↻</button>
+    </div>
+  </article>
+{% endif %}

@@ -1,0 +1,21 @@
+{% macro render_cover(entry, kind=None, size="md") -%}
+{%- set k = kind or entry_visual_kind(entry) -%}
+<span class="cover cover-{{ k }} cover-{{ size }}">
+  {%- if is_safe_http_url(entry.image_url) -%}
+    <img src="{{ entry.image_url }}" alt="{{ entry.title }}" loading="lazy" decoding="async">
+  {%- elif entry.document_filename and is_image_attachment(entry) -%}
+    <img src="/entries/{{ entry.id }}/document" alt="{{ entry.title }}" loading="lazy" decoding="async">
+  {%- elif k == "document" -%}
+    <span class="cover-sheet cover-sheet-document" role="img" aria-label="{{ entry.title }}">
+      <span class="cover-badge">{% if entry.document_original_name and "." in entry.document_original_name %}{{ entry.document_original_name.rsplit(".", 1)[1]|upper|truncate(4, true, "") }}{% elif entry.document_filename %}FILE{% else %}PDF{% endif %}</span>
+      <span class="cover-sheet-title">{{ entry.document_original_name or entry.title }}</span>
+      <span class="cover-sheet-rules" aria-hidden="true"></span>
+    </span>
+  {%- else -%}
+    <span class="cover-sheet cover-sheet-{{ k }}" role="img" aria-label="{{ entry.title }}">
+      <span class="cover-sheet-title">{{ entry.title }}</span>
+      {% if entry.creator %}<span class="cover-sheet-creator">{{ entry.creator }}</span>{% endif %}
+    </span>
+  {%- endif -%}
+</span>
+{%- endmacro %}

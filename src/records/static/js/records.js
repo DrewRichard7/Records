@@ -78,19 +78,6 @@ function setThemePreferences({ mode = currentColorMode(), theme = currentTheme()
   }
 }
 
-function floatingActions() {
-  return document.querySelector("[data-floating-actions]");
-}
-
-function setFloatingActionsOpen(isOpen) {
-  const actions = floatingActions();
-  const toggle = document.querySelector("[data-floating-actions-toggle]");
-  if (!actions || !toggle) return;
-  actions.classList.toggle("open", isOpen);
-  toggle.setAttribute("aria-expanded", String(isOpen));
-  toggle.setAttribute("aria-label", isOpen ? "Close quick actions" : "Open quick actions");
-}
-
 function setMenuOpen(isOpen) {
   const menu = document.querySelector("[data-menu]");
   const menuToggle = document.querySelector("[data-menu-toggle]");
@@ -151,6 +138,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const search = primarySearch();
 
   setThemePreferences();
+  if (window.htmx) {
+    window.htmx.config.globalViewTransitions = true;
+  }
 
   if (menuToggle && menu) {
     menuToggle.addEventListener("click", () => {
@@ -202,16 +192,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (searchTrigger) {
       event.preventDefault();
       setMenuOpen(false);
-      setFloatingActionsOpen(false);
       openSearchModal();
-      return;
-    }
-
-    const floatingToggle = target.closest("[data-floating-actions-toggle]");
-    if (floatingToggle) {
-      event.preventDefault();
-      const actions = floatingActions();
-      setFloatingActionsOpen(!actions || !actions.classList.contains("open"));
       return;
     }
 
@@ -219,16 +200,9 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    const floatingAction = target.closest(".floating-action-item");
-    if (floatingAction) {
-      setFloatingActionsOpen(false);
-      return;
-    }
-
-    const actions = floatingActions();
-    if (actions && actions.classList.contains("open") && !target.closest("[data-floating-actions]")) {
-      setFloatingActionsOpen(false);
-      return;
+    const spine = target.closest("[data-spine]");
+    if (spine) {
+      pullSpine(spine);
     }
 
     if (target.closest("[data-close-search]")) {
@@ -268,6 +242,53 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+function pullSpine(spine) {
+  if (!spine) return;
+  const plank = spine.parentElement;
+  const siblings = plank ? plank.querySelectorAll("[data-spine]") : [];
+  siblings.forEach((other) => {
+    if (other !== spine) {
+      other.classList.remove("is-pulled");
+      other.setAttribute("aria-pressed", "false");
+    }
+  });
+  spine.classList.add("is-pulled");
+  spine.setAttribute("aria-pressed", "true");
+}
+
+function spinePickId(detail) {
+  if (detail === null || detail === undefined) return "";
+  if (typeof detail === "object") {
+    if ("value" in detail) return String(detail.value);
+    if ("id" in detail) return String(detail.id);
+    return "";
+  }
+  return String(detail);
+}
+
+document.addEventListener("htmx:beforeRequest", (event) => {
+  const source = event.detail && event.detail.elt;
+  if (source instanceof Element && source.matches("[data-spine]")) {
+    pullSpine(source);
+  }
+});
+
+document.addEventListener("spine-pick", (event) => {
+  const id = spinePickId(event.detail);
+  if (!id || !/^\d+$/.test(id)) return;
+  const spine = document.querySelector(`[data-spine][data-entry-id="${id}"]`);
+  if (!spine) return;
+  pullSpine(spine);
+  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  spine.scrollIntoView({ inline: "center", block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+});
+
+function isTypingTarget(element) {
+  if (!(element instanceof Element)) return false;
+  if (element.isContentEditable) return true;
+  return Boolean(element.closest("input, textarea, select, [contenteditable='true']"));
+}
+
 document.addEventListener("htmx:afterSwap", (event) => {
   if (event.target && event.target.matches && event.target.matches(".command-search-results")) {
     openSearchModal({ selectQuery: false });
@@ -284,13 +305,20 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     closeSearchModal({ clear: true });
-    setFloatingActionsOpen(false);
     return;
   }
 
   if (event.key === "Escape") {
     setMenuOpen(false);
-    setFloatingActionsOpen(false);
+  }
+
+  const isCommandK = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
+  const isSlash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey;
+  if ((isCommandK || isSlash) && !modalIsOpen && !isTypingTarget(active)) {
+    event.preventDefault();
+    setMenuOpen(false);
+    openSearchModal();
+    return;
   }
 
   if (event.key === "Enter" && active === search && modalIsOpen && search.value.trim()) {
