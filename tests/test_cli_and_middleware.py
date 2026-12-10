@@ -13,6 +13,11 @@ def test_parse_cli_args_host_precedence(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("RECORDS_HOST", raising=False)
     assert main.parse_cli_args([]).host == "127.0.0.1"
 
+    # Empty/whitespace RECORDS_HOST or --host must fall back to 127.0.0.1 (never "" which binds all interfaces).
+    monkeypatch.setenv("RECORDS_HOST", "  ")
+    assert main.parse_cli_args([]).host == "127.0.0.1"
+    assert main.parse_cli_args(["--host", ""]).host == "127.0.0.1"
+
     monkeypatch.setenv("RECORDS_HOST", "0.0.0.0")
     assert main.parse_cli_args([]).host == "0.0.0.0"
     assert main.parse_cli_args(["--host", "127.0.0.1"]).host == "127.0.0.1"

@@ -58,6 +58,7 @@ SMTP_USE_SSL = os.environ.get("RECORDS_SMTP_SSL", "0") == "1"
 SMTP_VERIFY_TLS = os.environ.get("RECORDS_SMTP_VERIFY_TLS", "1") != "0"
 PUBLIC_URL = os.environ.get("RECORDS_PUBLIC_URL", "").rstrip("/")
 TRUSTED_PROXY_HOSTS = frozenset({"127.0.0.1", "::1"})
+WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
 rate_limiter = AuthRateLimiter()
 _cached_password_hash: str | None = None
 
@@ -105,9 +106,10 @@ def get_lan_ip() -> str | None:
 
 
 def print_startup_urls(host: str, port: int) -> None:
-    display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    is_wildcard = host in WILDCARD_HOSTS
+    display_host = "127.0.0.1" if is_wildcard else host
     print(f"Records running at: http://{display_host}:{port}")
-    if host in {"0.0.0.0", "::"}:
+    if is_wildcard:
         lan_ip = get_lan_ip()
         if lan_ip:
             print(f"Phone/LAN URL:      http://{lan_ip}:{port}")
@@ -842,12 +844,15 @@ def search(
 
 def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the Records web server.")
+    default_host = os.environ.get("RECORDS_HOST", "").strip() or "127.0.0.1"
     parser.add_argument(
         "--host",
-        default=os.environ.get("RECORDS_HOST", "127.0.0.1"),
+        default=default_host,
         help="Interface to bind (default: RECORDS_HOST or 127.0.0.1).",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.host = (args.host or "").strip() or "127.0.0.1"
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -856,13 +861,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_cli_args(argv)
     host = args.host
     port = 8000
-    init_db()
-    with get_session() as session:
-        auth_enabled = bool(load_password_hash_cache(session))
-    if host in {"0.0.0.0", "::"} and not auth_enabled:
-        print(
-            f"WARNING: Binding to {host} with authentication disabled exposes read/write access on the LAN.",
-            file=sys.stderr,
-        )
+    if host in WILDCARD_HOSTS:
+        init_db()
+        with get_session() as session:
+            auth_enabled = bool(load_password_hash_cache(session))
+        if not auth_enabled:
+            print(
+                f"WARNING: Binding to {host} with authentication disabled exposes read/write access on the LAN.",
+                file=sys.stderr,
+            )
     print_startup_urls(host, port)
     uvicorn.run("records.main:app", host=host, port=port, reload=False)
