@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 from email.message import EmailMessage
 import os
@@ -289,6 +290,17 @@ def remove_upload(filename: str) -> None:
         (UPLOAD_DIR / filename).unlink(missing_ok=True)
 
 
+@contextmanager
+def managed_upload(upload: UploadFile | None):
+    saved = save_upload(upload)
+    try:
+        yield saved
+    except Exception:
+        if saved:
+            remove_upload(saved[0])
+        raise
+
+
 def wants_partial(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
 
@@ -511,13 +523,22 @@ def new_category(request: Request):
 
 @app.post("/categories")
 def create_category(
+    request: Request,
     session: SessionDep,
     name: Annotated[str, Form()],
     description: Annotated[str, Form()] = "",
 ):
     if not name.strip():
         raise HTTPException(status_code=400, detail="Category name is required")
-    category = repo.create_category(session, name=name, description=description)
+    try:
+        category = repo.create_category(session, name=name, description=description)
+    except repo.DuplicateCategoryError as exc:
+        return templates.TemplateResponse(
+            request,
+            "category_form.html",
+            {"category": None, "error": str(exc)},
+            status_code=400,
+        )
     return redirect(f"/categories/{category.id}")
 
 
@@ -555,12 +576,24 @@ def edit_category(request: Request, session: SessionDep, category_id: int):
 
 @app.post("/categories/{category_id}")
 def update_category(
+    request: Request,
     session: SessionDep,
     category_id: int,
     name: Annotated[str, Form()],
     description: Annotated[str, Form()] = "",
 ):
-    category = repo.update_category(session, category_id, name=name, description=description)
+    if not name.strip():
+        raise HTTPException(status_code=400, detail="Category name is required")
+    try:
+        category = repo.update_category(session, category_id, name=name, description=description)
+    except repo.DuplicateCategoryError as exc:
+        existing = repo.get_category(session, category_id)
+        return templates.TemplateResponse(
+            request,
+            "category_form.html",
+            {"category": existing, "error": str(exc)},
+            status_code=400,
+        )
     if category is None:
         raise HTTPException(status_code=404, detail="Category not found")
     return redirect(f"/categories/{category.id}")
@@ -624,25 +657,23 @@ def create_entry(
 ):
     if not title.strip():
         raise HTTPException(status_code=400, detail="Entry title is required")
-    saved_upload = save_upload(document)
-    try:
-        entry = repo.create_entry(
-            session,
-            category_id=category_id,
-            title=title,
-            creator=creator,
-            notes=notes,
-            tags=tags,
-            source_url=source_url,
-            image_url=image_url,
-            document_filename=saved_upload[0] if saved_upload else "",
-            document_original_name=saved_upload[1] if saved_upload else "",
-            document_content_type=saved_upload[2] if saved_upload else "",
-        )
-    except ValueError as exc:
-        if saved_upload:
-            remove_upload(saved_upload[0])
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with managed_upload(document) as saved_upload:
+        try:
+            entry = repo.create_entry(
+                session,
+                category_id=category_id,
+                title=title,
+                creator=creator,
+                notes=notes,
+                tags=tags,
+                source_url=source_url,
+                image_url=image_url,
+                document_filename=saved_upload[0] if saved_upload else "",
+                document_original_name=saved_upload[1] if saved_upload else "",
+                document_content_type=saved_upload[2] if saved_upload else "",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return redirect(f"/entries/{entry.id}")
 
 
@@ -698,31 +729,29 @@ def update_entry(
     current_entry = repo.get_entry(session, entry_id)
     if current_entry is None:
         raise HTTPException(status_code=404, detail="Entry not found")
+    if not title.strip():
+        raise HTTPException(status_code=400, detail="Entry title is required")
     old_document_filename = current_entry.document_filename
-    saved_upload = save_upload(document)
-    try:
-        entry = repo.update_entry(
-            session,
-            entry_id,
-            category_id=category_id,
-            title=title,
-            creator=creator,
-            notes=notes,
-            tags=tags,
-            source_url=source_url,
-            image_url=image_url,
-            document_filename=saved_upload[0] if saved_upload else None,
-            document_original_name=saved_upload[1] if saved_upload else None,
-            document_content_type=saved_upload[2] if saved_upload else None,
-        )
-    except ValueError as exc:
-        if saved_upload:
-            remove_upload(saved_upload[0])
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if entry is None:
-        if saved_upload:
-            remove_upload(saved_upload[0])
-        raise HTTPException(status_code=404, detail="Entry not found")
+    with managed_upload(document) as saved_upload:
+        try:
+            entry = repo.update_entry(
+                session,
+                entry_id,
+                category_id=category_id,
+                title=title,
+                creator=creator,
+                notes=notes,
+                tags=tags,
+                source_url=source_url,
+                image_url=image_url,
+                document_filename=saved_upload[0] if saved_upload else None,
+                document_original_name=saved_upload[1] if saved_upload else None,
+                document_content_type=saved_upload[2] if saved_upload else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Entry not found")
     if saved_upload:
         remove_upload(old_document_filename)
     return redirect(f"/entries/{entry.id}")

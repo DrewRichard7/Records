@@ -2,6 +2,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from sqlalchemy import case, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from records.models import AppSetting, Category, Entry, utc_now
@@ -11,6 +12,10 @@ SORT_COLUMNS = {
         "Creator": Entry.creator,
         "Created": Entry.created_at,
         }
+
+
+class DuplicateCategoryError(ValueError):
+    """Raised when a category name violates the unique constraint."""
 
 
 def is_safe_http_url(value: str) -> bool:
@@ -49,10 +54,17 @@ def set_setting(session: Session, key: str, value: str) -> AppSetting:
 
 def create_category(session: Session, name: str, description: str = "") -> Category:
     """Create a new category from variables defined in models.py and set in db.py"""
+    cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Category name is required")
     now = utc_now()
-    category = Category(name=name.strip(), description=description.strip(), created_at=now, updated_at=now)
+    category = Category(name=cleaned_name, description=description.strip(), created_at=now, updated_at=now)
     session.add(category)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise DuplicateCategoryError("A category with that name already exists.") from exc
     session.refresh(category)
     return category
 
@@ -97,14 +109,21 @@ def get_category(session: Session, category_id: int) -> Category | None:
 
 
 def update_category(session: Session, category_id: int, *, name: str, description: str = "") -> Category | None:
+    cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Category name is required")
     category = session.get(Category, category_id)
     if category is None:
         return None
-    category.name = name.strip()
+    category.name = cleaned_name
     category.description = description.strip()
     category.updated_at = utc_now()
     session.add(category)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise DuplicateCategoryError("A category with that name already exists.") from exc
     session.refresh(category)
     return category
 
@@ -137,12 +156,17 @@ def create_entry(
     """
     takes in variables from the Entry model defined in models.py and set in db.py and adds them to the records.db
     """
+    cleaned_title = title.strip()
+    if not cleaned_title:
+        raise ValueError("Entry title is required")
+    if session.get(Category, category_id) is None:
+        raise ValueError("Category does not exist")
     normalized_source_url = normalize_http_url(source_url, "Source URL")
     normalized_image_url = normalize_http_url(image_url, "Image URL")
     now = utc_now()
     entry = Entry(
             category_id=category_id,
-            title=title.strip(),
+            title=cleaned_title,
             creator=creator.strip(),
             tags=tags.strip(),
             notes=notes.strip(),
@@ -155,7 +179,11 @@ def create_entry(
             updated_at=now,
             )
     session.add(entry)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ValueError("Category does not exist") from exc
     session.refresh(entry)
     return entry
 
@@ -220,7 +248,11 @@ def list_entries(
         else:
             statement = statement.order_by(sort_column, Entry.title)
 
-    return list(session.exec(statement))
+    entries = list(session.exec(statement))
+    if tag_term:
+        wanted_tag = tag_term.lower()
+        entries = [entry for entry in entries if any(item.lower() == wanted_tag for item in split_tags(entry.tags))]
+    return entries
 
 
 def update_entry(
@@ -238,15 +270,20 @@ def update_entry(
         document_original_name: str | None = None,
         document_content_type: str | None = None,
         ) -> Entry | None:
+    cleaned_title = title.strip()
+    if not cleaned_title:
+        raise ValueError("Entry title is required")
     entry = session.get(Entry, entry_id)
     if entry is None:
         return None
+    if session.get(Category, category_id) is None:
+        raise ValueError("Category does not exist")
 
     normalized_source_url = normalize_http_url(source_url, "Source URL")
     normalized_image_url = normalize_http_url(image_url, "Image URL")
 
     entry.category_id = category_id
-    entry.title = title.strip()
+    entry.title = cleaned_title
     entry.creator = creator.strip()
     entry.tags = tags.strip()
     entry.notes = notes.strip()
@@ -261,7 +298,11 @@ def update_entry(
     entry.updated_at = utc_now()
 
     session.add(entry)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ValueError("Category does not exist") from exc
     session.refresh(entry)
     return entry
 
