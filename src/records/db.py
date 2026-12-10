@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from records import models as _models  # Registers SQLModel tables for direct init_db() calls.
@@ -27,7 +27,24 @@ def upload_dir() -> Path:
 UPLOAD_DIR = upload_dir()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-engine = create_engine(f"sqlite:///{DB_PATH}", echo=False)
+def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
+def build_engine(db_path: Path):
+    sqlite_engine = create_engine(f"sqlite:///{db_path}", echo=False)
+    event.listen(sqlite_engine, "connect", _configure_sqlite_connection)
+    return sqlite_engine
+
+
+engine = build_engine(DB_PATH)
 DEFAULT_CATEGORIES_SETTING_KEY = "default_categories_seeded_v1"
 DEFAULT_CATEGORIES = (
     ("Vinyls", "Albums and records."),
