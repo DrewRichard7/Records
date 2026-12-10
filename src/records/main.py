@@ -5,7 +5,7 @@ import os
 import socket
 import smtplib
 import ssl
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -249,7 +249,13 @@ def is_image_attachment(entry) -> bool:
 templates.env.globals["is_image_attachment"] = is_image_attachment
 
 
-def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
+class SavedUpload(NamedTuple):
+    filename: str
+    original_name: str
+    content_type: str
+
+
+def save_upload(upload: UploadFile | None) -> SavedUpload | None:
     if upload is None or not upload.filename:
         return None
 
@@ -282,7 +288,7 @@ def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="Upload must be 10 MB or smaller")
 
-    return stored_name, Path(upload.filename).name, content_type
+    return SavedUpload(stored_name, Path(upload.filename).name, content_type)
 
 
 def remove_upload(filename: str) -> None:
@@ -297,7 +303,7 @@ def managed_upload(upload: UploadFile | None):
         yield saved
     except Exception:
         if saved:
-            remove_upload(saved[0])
+            remove_upload(saved.filename)
         raise
 
 
@@ -528,8 +534,6 @@ def create_category(
     name: Annotated[str, Form()],
     description: Annotated[str, Form()] = "",
 ):
-    if not name.strip():
-        raise HTTPException(status_code=400, detail="Category name is required")
     try:
         category = repo.create_category(session, name=name, description=description)
     except repo.DuplicateCategoryError as exc:
@@ -539,6 +543,8 @@ def create_category(
             {"category": None, "error": str(exc)},
             status_code=400,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return redirect(f"/categories/{category.id}")
 
 
@@ -582,8 +588,6 @@ def update_category(
     name: Annotated[str, Form()],
     description: Annotated[str, Form()] = "",
 ):
-    if not name.strip():
-        raise HTTPException(status_code=400, detail="Category name is required")
     try:
         category = repo.update_category(session, category_id, name=name, description=description)
     except repo.DuplicateCategoryError as exc:
@@ -594,6 +598,8 @@ def update_category(
             {"category": existing, "error": str(exc)},
             status_code=400,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if category is None:
         raise HTTPException(status_code=404, detail="Category not found")
     return redirect(f"/categories/{category.id}")
@@ -668,9 +674,9 @@ def create_entry(
                 tags=tags,
                 source_url=source_url,
                 image_url=image_url,
-                document_filename=saved_upload[0] if saved_upload else "",
-                document_original_name=saved_upload[1] if saved_upload else "",
-                document_content_type=saved_upload[2] if saved_upload else "",
+                document_filename=saved_upload.filename if saved_upload else "",
+                document_original_name=saved_upload.original_name if saved_upload else "",
+                document_content_type=saved_upload.content_type if saved_upload else "",
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -744,9 +750,9 @@ def update_entry(
                 tags=tags,
                 source_url=source_url,
                 image_url=image_url,
-                document_filename=saved_upload[0] if saved_upload else None,
-                document_original_name=saved_upload[1] if saved_upload else None,
-                document_content_type=saved_upload[2] if saved_upload else None,
+                document_filename=saved_upload.filename if saved_upload else None,
+                document_original_name=saved_upload.original_name if saved_upload else None,
+                document_content_type=saved_upload.content_type if saved_upload else None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

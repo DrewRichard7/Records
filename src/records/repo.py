@@ -208,7 +208,7 @@ def list_entries(
 
     tag_term = tag.strip()
     if tag_term:
-        statement = statement.where(col(Entry.tags).ilike(f"%{tag_term}%"))
+        statement = statement.where(Entry.tags != "")
 
     term = search.strip()
     if term:

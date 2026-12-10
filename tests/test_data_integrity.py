@@ -147,6 +147,7 @@ def test_tag_filter_matches_whole_tags_only(make_client) -> None:
         repo.create_entry(session, category_id=category_id, title="Indie Rock Album", creator="", tags="rock, indie")
         repo.create_entry(session, category_id=category_id, title="Post Rock Album", creator="", tags="post rock")
         repo.create_entry(session, category_id=category_id, title="Jazz Rock Album", creator="", tags="  Rock , jazz ")
+        repo.create_entry(session, category_id=category_id, title="French Electro", creator="", tags="Électro, synth")
 
     search_rock = client.get("/search?tag=rock")
     assert search_rock.status_code == 200
@@ -164,6 +165,10 @@ def test_tag_filter_matches_whole_tags_only(make_client) -> None:
     assert search_post.status_code == 200
     assert "Post Rock Album" in search_post.text
     assert "Indie Rock Album" not in search_post.text
+
+    search_unicode = client.get("/search", params={"tag": "électro"})
+    assert search_unicode.status_code == 200
+    assert "French Electro" in search_unicode.text
 
 
 # --- B5: Cleanup uploaded files when database write fails ---
