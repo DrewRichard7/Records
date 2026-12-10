@@ -36,8 +36,16 @@ LimitNOFILE=4096
 # (not hidden); only /var/lib/records is writable.
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
 ReadWritePaths=/var/lib/records
 UMask=0077
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine
 
-from records import models as _models  # Registers SQLModel tables for direct init_db() calls.
+from records import models as _models  # noqa: F401 - Registers SQLModel tables for direct init_db() calls.
 
 
 def database_path() -> Path:
