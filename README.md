@@ -298,12 +298,41 @@ The home-screen shortcut should use the included Records icon.
 Production runs on `rpiserver` (Raspberry Pi 5) using the files in `deploy/`:
 
 - `deploy/records.service` — hardened systemd unit running `/home/andrew/records/.venv/bin/uvicorn` directly on `127.0.0.1:8000` with `--workers 1` (SQLite single-writer safety), `--proxy-headers --forwarded-allow-ips=127.0.0.1` (so `url_for('static', ...)` emits `https://` URLs behind Tailscale Serve), memory guardrails (`MemoryHigh=384M`, `MemoryMax=512M`), `ProtectHome=read-only`, and `ReadWritePaths=/var/lib/records`.
-- `deploy/deploy_pi.sh` — one-command deploy script from a dev machine. Resolves `rpiserver` (Tailscale MagicDNS) or `rpiserver.local` (mDNS) unless `PI_HOST` is set, rsyncs app and deploy files (excluding `.venv/`, local `.env*`, databases, and `uploads/`), runs `uv sync --frozen --no-dev`, restarts `records.service`, and verifies `http://127.0.0.1:8000/login` responds before printing RSS memory.
+- `deploy/deploy_pi.sh` — one-command deploy script from a dev machine (or from the dev checkout on rpiserver itself, see below). Resolves `rpiserver` (Tailscale MagicDNS) or `rpiserver.local` (mDNS) unless `PI_HOST` is set, rsyncs app and deploy files (excluding `.venv/`, local `.env*`, databases, and `uploads/`), runs `uv sync --frozen --no-dev`, restarts `records.service`, and verifies `http://127.0.0.1:8000/login` responds before printing RSS memory.
 - `deploy/backup.sh` — ad-hoc online SQLite (`sqlite3 .backup` or Python `sqlite3.Connection.backup`) + `uploads/` snapshot script with `PRAGMA integrity_check`, owner-only `0600` `.tar.gz` + `.sha256` output, and retention pruning (`KEEP_DAYS=14`).
+
+### Where development happens
+
+There are two kinds of copies of this code. Only one of them is a Git repo.
+
+| Path | What it is | Git repo? | Edit it? |
+| --- | --- | --- | --- |
+| `~/projects/Records` on the Mac | Dev checkout | Yes | Yes |
+| `~/projects/Records` on rpiserver | Dev checkout (used by t3code / remote agents) | Yes | Yes |
+| `~/records` on rpiserver | Deploy target that `records.service` runs from | **No** | **Never** |
+
+GitHub (`origin`, `main`) is the source of truth. Both dev checkouts are ordinary clones: branch, commit, push, and open a PR as usual, and `git pull` on `main` before starting work on either machine so they stay in sync.
+
+`~/records` is not a clone on purpose. `deploy/deploy_pi.sh` overwrites it with rsync (`--delete`) on every deploy, so anything edited there is lost, and edits there change the live app immediately. It holds the synced `src/`, `deploy/`, `pyproject.toml`, `uv.lock`, `.python-version`, `README.md`, and `LICENSE`, plus the production `.venv`.
+
+To run a dev server on rpiserver without touching production (which owns port 8000 and `/var/lib/records`), use another port. Start it from the checkout root with no `RECORDS_*` variables set (check `env | grep RECORDS_`), so it uses the gitignored `records.db` and `uploads/` in the checkout:
+
+```bash
+cd ~/projects/Records
+uv sync
+uv run uvicorn records.main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+Keep the dev server's data out of `/var/lib/records`. To open it from another machine, tunnel the port over SSH and browse to `http://127.0.0.1:8001`:
+
+```bash
+ssh -N -L 8001:127.0.0.1:8001 andrew@rpiserver
+```
 
 ### Host layout
 
-- `/home/andrew/records` — synced application code and `.venv` (read-only to the running service).
+- `/home/andrew/records` — synced application code and `.venv` (read-only to the running service). Not a Git repo; see above.
+- `/home/andrew/projects/Records` — Git dev checkout on the Pi. Not used by the service.
 - `/etc/records/records.env` — `root:root` `0600` environment file loaded via `EnvironmentFile=`. Must set `RECORDS_DB_PATH=/var/lib/records/records.db` and `RECORDS_COOKIE_SECURE=1` (plus `RECORDS_PASSWORD_HASH`, `RECORDS_SESSION_SECRET`, and optional SMTP/recovery variables; `uploads/` defaults to `/var/lib/records/uploads` next to `RECORDS_DB_PATH`).
 - `/var/lib/records/` — writable runtime data directory (`records.db` and `uploads/`), owned by `andrew` (`0700`).
 - `/var/backups/records/` — local directory for ad-hoc `deploy/backup.sh` snapshots, owned by `andrew` (`0700`).
@@ -321,11 +350,14 @@ Set `RECORDS_PUBLIC_URL=https://records.<tailnet>.ts.net` in `/etc/records/recor
 
 ### Deploying updates
 
-From your dev machine:
+Deploy from an up-to-date `main` in either dev checkout, after the PR is merged:
 
 ```bash
+git switch main && git pull
 ./deploy/deploy_pi.sh
 ```
+
+On the Mac this deploys over SSH. On rpiserver (detected by hostname), it rsyncs from the checkout it is run in into `~/records` and restarts the service without SSH. It refuses to run unless the checkout is a clean `main`; set `DEPLOY_ALLOW_UNMERGED=1` to override.
 
 Override the target host explicitly if needed:
 
@@ -344,6 +376,8 @@ Nightly off-host backups of `/var/lib/records` are handled by the host-owned `ho
 Override `RECORDS_DATA_DIR`, `BACKUP_DIR`, or `KEEP_DAYS` via environment variables if needed.
 
 ## Raspberry Pi deployment
+
+> This section is a generic guide for setting up a fresh Pi from scratch with a Git clone as the app directory. `rpiserver` doesn't use this layout: see [rpiserver deployment](#rpiserver-deployment) for how it is actually deployed and developed on.
 
 These instructions assume:
 
@@ -626,6 +660,8 @@ http://raspberrypi.<tailnet-name>.ts.net:8000
 - Do not port-forward Records directly from your router to the public internet unless you add authentication or place it behind a trusted auth proxy.
 
 ## Updating the app on the Pi
+
+This applies to the generic setup above. On `rpiserver`, `~/records` isn't a repo, so use `./deploy/deploy_pi.sh` instead (see [Deploying updates](#deploying-updates)).
 
 ```bash
 cd /home/pi/records
