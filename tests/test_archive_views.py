@@ -91,9 +91,17 @@ def test_home_renders_calm_overview_and_empty_states(make_client) -> None:
     assert 'href="/listening-room"' in empty_resp.text
     assert 'href="/broadsheet"' in empty_resp.text
     assert 'href="/shelf"' in empty_resp.text
+    assert 'href="/categories"' in empty_resp.text
     assert "viewport-fit=cover" in empty_resp.text
     assert "apple-mobile-web-app-capable" in empty_resp.text
-    assert "floating-action-menu" not in empty_resp.text
+    assert "floating-action-menu" in empty_resp.text
+    assert 'data-fab-position-option="left"' in empty_resp.text
+    assert 'data-fab-position-option="center"' in empty_resp.text
+    assert 'data-fab-position-option="right"' in empty_resp.text
+    assert 'id="floating-theme-scheme"' in empty_resp.text
+    assert 'data-floating-actions-tray aria-hidden="true" inert' in empty_resp.text
+    assert 'class="segmented fab-position-control" role="group"' in empty_resp.text
+    assert 'class="dock"' not in empty_resp.text
 
     # All curated views also render cleanly when archive has 0 entries and 0 categories
     with db.get_session() as session:
@@ -330,7 +338,7 @@ def test_archive_views_sql_query_budgets_under_auth(make_client, test_password: 
         assert len(queries) <= max_queries, f"{path} ran {len(queries)} queries (budget {max_queries}): {queries}"
 
 
-def test_review_regressions_bounded_covers_dock_aria_live_regions_and_single_spine(make_client) -> None:
+def test_review_regressions_bounded_covers_floating_tool_live_regions_and_single_spine(make_client) -> None:
     client = make_client(auth_enabled=False)
     ids = _seed_curated_archive()
 
@@ -382,12 +390,15 @@ def test_review_regressions_bounded_covers_dock_aria_live_regions_and_single_spi
     assert feat_resp.status_code == 200
     assert 'id="table-feature"' not in feat_resp.text
 
-    # 4. Dock Shelves link is only aria-current on /categories, not on curated views
-    for path in ["/listening-room", "/broadsheet", "/shelf"]:
+    # 4. Floating quick tool renders on curated views & categories, and is omitted on auth pages
+    for path in ["/listening-room", "/broadsheet", "/shelf", "/categories"]:
         resp = client.get(path)
-        assert 'href="/categories" aria-current="page"' not in resp.text
-    cat_resp = client.get("/categories")
-    assert 'href="/categories" aria-current="page"' in cat_resp.text
+        assert "floating-action-menu" in resp.text
+        assert "data-floating-actions-toggle" in resp.text
+
+    login_resp = client.get("/login")
+    assert login_resp.status_code == 200
+    assert "floating-action-menu" not in login_resp.text
 
     # 5. Single-entry shelf disables PULL RANDOM on initial render and on exhaustion without HX-Trigger
     single_shelf = client.get(f"/shelf?category_id={ids['docs']}")

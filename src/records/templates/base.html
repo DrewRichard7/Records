@@ -11,14 +11,14 @@
   <meta name="apple-mobile-web-app-title" content="Records">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <script src="{{ url_for('static', path='js/theme-init.js') }}?v=1"></script>
-  <link rel="stylesheet" href="{{ url_for('static', path='css/records.css') }}?v=archive-views-1">
+  <script src="{{ url_for('static', path='js/theme-init.js') }}?v=2"></script>
+  <link rel="stylesheet" href="{{ url_for('static', path='css/records.css') }}?v=floating-tool-2">
   <script src="{{ url_for('static', path='js/htmx.min.js') }}?v=2.0.4" defer></script>
-  <script src="{{ url_for('static', path='js/records.js') }}?v=archive-views-1" defer></script>
+  <script src="{{ url_for('static', path='js/records.js') }}?v=floating-tool-2" defer></script>
 </head>
 {% set current_path = request.scope.get("path", "") %}
 {% set auth_page = current_path in ["/login", "/forgot-password", "/reset-password"] %}
-<body{% if not auth_page %} class="has-dock"{% endif %}>
+<body{% if not auth_page %} class="has-floating-tool"{% endif %}>
   <header class="topbar command-topbar">
     <button class="icon-button menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="main-menu" data-menu-toggle>☰</button>
     <a class="archive-mark" href="/">
@@ -45,8 +45,8 @@
           <button type="button" data-theme-mode-option="dark" aria-pressed="true">Dark</button>
           <button type="button" data-theme-mode-option="light" aria-pressed="false">Light</button>
         </div>
-        <label class="caption theme-scheme-label" for="theme-scheme">Theme</label>
-        <select id="theme-scheme" aria-label="Theme scheme" data-theme-scheme>
+        <label class="caption theme-scheme-label" for="menu-theme-scheme">Theme</label>
+        <select id="menu-theme-scheme" aria-label="Theme scheme" data-theme-scheme>
           <option value="default">Default</option>
           <option value="tokyonight">Tokyonight</option>
           <option value="gruvbox">Gruvbox</option>
@@ -57,6 +57,14 @@
           <option value="everforest">Everforest</option>
           <option value="newspaper">Newspaper</option>
         </select>
+        {% if not auth_page %}
+        <p class="caption theme-scheme-label">Quick tool</p>
+        <div class="segmented fab-position-control" role="group" aria-label="Quick tool position">
+          <button type="button" data-fab-position-option="left" aria-pressed="false">Left</button>
+          <button type="button" data-fab-position-option="center" aria-pressed="true">Center</button>
+          <button type="button" data-fab-position-option="right" aria-pressed="false">Right</button>
+        </div>
+        {% endif %}
       </div>
       {% if not auth_page %}
         <form action="/logout" method="post">
@@ -84,11 +92,32 @@
     {% block content %}{% endblock %}
   </main>
   {% if not auth_page %}
-  <nav class="dock" aria-label="Quick navigation">
-    <a class="dock-item" href="/"{% if current_path == "/" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌂</span><span class="dock-label">Home</span></a>
-    <a class="dock-item" href="/search" data-open-search{% if current_path == "/search" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌕</span><span class="dock-label">Search</span></a>
-    <a class="dock-item" href="/categories"{% if current_path == "/categories" or current_path.startswith("/categories/") %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">≡</span><span class="dock-label">Shelves</span></a>
-    <a class="dock-item dock-add" href="/entries/new"{% if current_path == "/entries/new" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">+</span><span class="dock-label">Add</span></a>
+  <nav class="floating-action-menu" aria-label="Quick actions" data-floating-actions>
+    <button class="floating-action-toggle" type="button" aria-label="Open quick actions" aria-expanded="false" aria-controls="floating-actions-tray" data-floating-actions-toggle>
+      <img src="{{ url_for('static', path='apple-touch-icon.png') }}" alt="" draggable="false">
+    </button>
+    <div class="floating-action-tray" id="floating-actions-tray" data-floating-actions-tray aria-hidden="true" inert>
+      <a class="floating-action-item action-new-entry" href="/entries/new">New entry</a>
+      <a class="floating-action-item action-new-category" href="/categories/new">New category</a>
+      <a class="floating-action-item action-home" href="/">Home</a>
+      <a class="floating-action-item action-search" href="/search" data-open-search>Search</a>
+      <select class="floating-action-item action-theme" id="floating-theme-scheme" aria-label="Theme scheme" data-theme-scheme>
+        <option value="default">Default</option>
+        <option value="tokyonight">Tokyonight</option>
+        <option value="gruvbox">Gruvbox</option>
+        <option value="ravelry">Ravelry</option>
+        <option value="miasma">Miasma</option>
+        <option value="zen">Zen</option>
+        <option value="rose-pine">Rose Pine</option>
+        <option value="everforest">Everforest</option>
+        <option value="newspaper">Newspaper</option>
+      </select>
+      <div class="floating-action-dock" role="group" aria-label="Move quick actions">
+        <button class="fab-pos-btn" type="button" data-fab-position-option="left" aria-label="Dock quick actions bottom left" aria-pressed="false">◀</button>
+        <button class="fab-pos-btn" type="button" data-fab-position-option="center" aria-label="Dock quick actions bottom center" aria-pressed="true">●</button>
+        <button class="fab-pos-btn" type="button" data-fab-position-option="right" aria-label="Dock quick actions bottom right" aria-pressed="false">▶</button>
+      </div>
+    </div>
   </nav>
   {% endif %}
 </body>

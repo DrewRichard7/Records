@@ -19,6 +19,7 @@ function colorModeButtons() {
 }
 
 const supportedThemes = ["default", "tokyonight", "gruvbox", "ravelry", "miasma", "zen", "rose-pine", "everforest", "newspaper"];
+const supportedFabPositions = ["left", "center", "right"];
 
 const themeColors = {
   default: { dark: "#151925", light: "#f4f7fb" },
@@ -68,14 +69,50 @@ function setThemePreferences({ mode = currentColorMode(), theme = currentTheme()
     const isActive = button.getAttribute("data-theme-mode-option") === nextMode;
     button.setAttribute("aria-pressed", String(isActive));
   });
-  const schemeSelect = document.querySelector("[data-theme-scheme]");
-  if (schemeSelect) {
+  document.querySelectorAll("[data-theme-scheme]").forEach((schemeSelect) => {
     schemeSelect.value = nextTheme;
-  }
+  });
   const themeMeta = document.querySelector("meta[name='theme-color']");
   if (themeMeta) {
     themeMeta.setAttribute("content", themeColors[nextTheme][nextMode]);
   }
+}
+
+function floatingActions() {
+  return document.querySelector("[data-floating-actions]");
+}
+
+function setFloatingActionsOpen(isOpen, { restoreFocus = false } = {}) {
+  const actions = floatingActions();
+  const toggle = document.querySelector("[data-floating-actions-toggle]");
+  const tray = document.querySelector("[data-floating-actions-tray]");
+  if (!actions || !toggle) return;
+  const focusInsideTray = Boolean(tray && document.activeElement && tray.contains(document.activeElement));
+  actions.classList.toggle("open", isOpen);
+  toggle.setAttribute("aria-expanded", String(isOpen));
+  toggle.setAttribute("aria-label", isOpen ? "Close quick actions" : "Open quick actions");
+  if (tray) {
+    tray.inert = !isOpen;
+    tray.setAttribute("aria-hidden", String(!isOpen));
+  }
+  if (!isOpen && (restoreFocus || focusInsideTray)) {
+    toggle.focus();
+  }
+}
+
+function currentFabPosition() {
+  const pos = document.documentElement.dataset.fabPosition || readPreference("records-fab-position", "center");
+  return supportedFabPositions.includes(pos) ? pos : "center";
+}
+
+function setFabPosition(position = currentFabPosition()) {
+  const nextPosition = supportedFabPositions.includes(position) ? position : "center";
+  document.documentElement.dataset.fabPosition = nextPosition;
+  writePreference("records-fab-position", nextPosition);
+  document.querySelectorAll("[data-fab-position-option]").forEach((button) => {
+    const isActive = button.getAttribute("data-fab-position-option") === nextPosition;
+    button.setAttribute("aria-pressed", String(isActive));
+  });
 }
 
 function setMenuOpen(isOpen) {
@@ -138,10 +175,118 @@ document.addEventListener("DOMContentLoaded", () => {
   const search = primarySearch();
 
   setThemePreferences();
+  setFabPosition();
+
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    setThemePreferences({
+      mode: readPreference("records-color-mode", currentColorMode()),
+      theme: readPreference("records-theme", currentTheme()),
+    });
+    setFabPosition(readPreference("records-fab-position", currentFabPosition()));
+    setFloatingActionsOpen(false);
+  });
+
+  let suppressFabClickUntil = 0;
+
+  const fabToggle = document.querySelector("[data-floating-actions-toggle]");
+  if (fabToggle) {
+    let dragState = null;
+
+    const cleanupDrag = ({ commit = false } = {}) => {
+      if (!dragState) return;
+      const finished = dragState;
+      dragState = null;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      const actions = floatingActions();
+      if (!finished.moved || !actions) return;
+
+      const centerX = finished.currentLeft + actions.offsetWidth / 2;
+      const ratio = window.innerWidth > 0 ? centerX / window.innerWidth : 0.5;
+
+      actions.style.left = "";
+      actions.style.transform = "";
+      actions.classList.remove("is-dragging");
+      if (commit) {
+        const nextPos = ratio < 0.34 ? "left" : ratio > 0.66 ? "right" : "center";
+        setFabPosition(nextPos);
+      }
+      suppressFabClickUntil = Date.now() + 350;
+    };
+
+    const handlePointerMove = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+        cleanupDrag({ commit: false });
+        return;
+      }
+      const dx = event.clientX - dragState.startX;
+      const dy = event.clientY - dragState.startY;
+      if (!dragState.moved) {
+        if (Math.hypot(dx, dy) < 10) return;
+        dragState.moved = true;
+        suppressFabClickUntil = Date.now() + 350;
+        setFloatingActionsOpen(false);
+        const actions = floatingActions();
+        if (actions) actions.classList.add("is-dragging");
+      }
+      const actions = floatingActions();
+      if (!actions) return;
+      const margin = 12;
+      const maxLeft = Math.max(margin, window.innerWidth - actions.offsetWidth - margin);
+      const clampedLeft = Math.min(maxLeft, Math.max(margin, dragState.startLeft + dx));
+      dragState.currentLeft = clampedLeft;
+      actions.style.left = `${clampedLeft}px`;
+      actions.style.transform = "none";
+    };
+
+    const handlePointerUp = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      cleanupDrag({ commit: true });
+    };
+
+    const handlePointerCancel = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      cleanupDrag({ commit: false });
+    };
+
+    fabToggle.addEventListener("pointerdown", (event) => {
+      if (dragState) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const actions = floatingActions();
+      if (!actions) return;
+      const rect = actions.getBoundingClientRect();
+      dragState = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startLeft: rect.left,
+        currentLeft: rect.left,
+        moved: false,
+      };
+      try {
+        fabToggle.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic pointer events.
+      }
+      window.addEventListener("pointermove", handlePointerMove);
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerCancel);
+    });
+
+    fabToggle.addEventListener("lostpointercapture", (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      cleanupDrag({ commit: false });
+    });
+  }
 
   if (menuToggle && menu) {
     menuToggle.addEventListener("click", () => {
-      setMenuOpen(!menu.classList.contains("open"));
+      const opening = !menu.classList.contains("open");
+      if (opening) setFloatingActionsOpen(false);
+      setMenuOpen(opening);
     });
 
     if (menuBackdrop) {
@@ -156,6 +301,13 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
+      const fabPositionButton = event.target.closest("[data-fab-position-option]");
+      if (fabPositionButton) {
+        event.preventDefault();
+        setFabPosition(fabPositionButton.getAttribute("data-fab-position-option"));
+        return;
+      }
+
       const themeSchemeSelect = event.target.closest("[data-theme-scheme]");
       if (themeSchemeSelect) {
         return;
@@ -165,6 +317,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (searchLink) {
         event.preventDefault();
         setMenuOpen(false);
+        setFloatingActionsOpen(false);
         openSearchModal();
         return;
       }
@@ -174,12 +327,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const schemeSelect = document.querySelector("[data-theme-scheme]");
-  if (schemeSelect) {
+  document.querySelectorAll("[data-theme-scheme]").forEach((schemeSelect) => {
     schemeSelect.addEventListener("change", () => {
       setThemePreferences({ theme: schemeSelect.value });
     });
-  }
+  });
 
   document.addEventListener("click", (event) => {
     const target = event.target;
@@ -189,12 +341,43 @@ document.addEventListener("DOMContentLoaded", () => {
     if (searchTrigger) {
       event.preventDefault();
       setMenuOpen(false);
+      setFloatingActionsOpen(false);
       openSearchModal();
+      return;
+    }
+
+    const floatingToggle = target.closest("[data-floating-actions-toggle]");
+    if (floatingToggle) {
+      event.preventDefault();
+      if (Date.now() < suppressFabClickUntil) {
+        suppressFabClickUntil = 0;
+        return;
+      }
+      const actions = floatingActions();
+      setFloatingActionsOpen(!actions || !actions.classList.contains("open"));
+      return;
+    }
+
+    const fabPositionButton = target.closest("[data-fab-position-option]");
+    if (fabPositionButton && !target.closest("[data-menu]")) {
+      event.preventDefault();
+      setFabPosition(fabPositionButton.getAttribute("data-fab-position-option"));
       return;
     }
 
     if (target.closest("[data-theme-scheme]")) {
       return;
+    }
+
+    const floatingAction = target.closest(".floating-action-item");
+    if (floatingAction) {
+      setFloatingActionsOpen(false);
+      return;
+    }
+
+    const actions = floatingActions();
+    if (actions && actions.classList.contains("open") && !target.closest("[data-floating-actions]")) {
+      setFloatingActionsOpen(false);
     }
 
     if (target.closest("[data-close-search]")) {
@@ -355,11 +538,15 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     closeSearchModal({ clear: true });
+    setFloatingActionsOpen(false);
     return;
   }
 
   if (event.key === "Escape") {
+    const actions = floatingActions();
+    const shouldRestoreFabFocus = Boolean(actions && actions.classList.contains("open") && active && actions.contains(active));
     setMenuOpen(false);
+    setFloatingActionsOpen(false, { restoreFocus: shouldRestoreFabFocus });
   }
 
   const isCommandK = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
@@ -367,6 +554,7 @@ document.addEventListener("keydown", (event) => {
   if ((isCommandK || isSlash) && !modalIsOpen && !isTypingTarget(active)) {
     event.preventDefault();
     setMenuOpen(false);
+    setFloatingActionsOpen(false);
     openSearchModal();
     return;
   }
