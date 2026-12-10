@@ -102,12 +102,19 @@ def test_htmx_partials_skip_dropdown_queries_and_eager_load_categories(make_clie
     assert "Item 0-0" in resp.text
     assert len(cat_queries) == 2, cat_queries
 
-    # Home page: recent_entries uses selectinload (not N+1 per category) and skips unused list_categories_with_counts.
+    # Home page: calm overview runs only two scalar count queries (no GROUP BY or category hydration).
     with record_sql_queries() as home_queries:
         resp = client.get("/")
     assert resp.status_code == 200
+    assert len(home_queries) == 2, home_queries
+    assert all("COUNT(" in q.upper() for q in home_queries), home_queries
     assert not any("GROUP BY" in q.upper() for q in home_queries), home_queries
-    category_selects = [q for q in home_queries if "FROM category" in q and "COUNT(" not in q.upper()]
+
+    # Empty-query search picker exercises recent_entries() with selectinload (no N+1 per category).
+    with record_sql_queries() as picker_queries:
+        resp = client.get("/search?picker=true", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    category_selects = [q for q in picker_queries if "FROM category" in q and "COUNT(" not in q.upper()]
     assert len(category_selects) == 1, category_selects
     assert "IN (" in category_selects[0].upper()
 
