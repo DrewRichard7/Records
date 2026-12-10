@@ -1,11 +1,9 @@
 from pathlib import Path
 from email.message import EmailMessage
-import math
 import os
 import socket
 import smtplib
 import ssl
-import time
 from typing import Annotated
 from urllib.parse import quote
 from uuid import uuid4
@@ -17,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from sqlmodel import Session
 
 from records.auth import (
+    AuthRateLimiter,
     SESSION_MAX_AGE_SECONDS,
     create_password_reset_token,
     create_session_token,
@@ -54,12 +53,8 @@ SMTP_USE_TLS = os.environ.get("RECORDS_SMTP_TLS", "1") != "0"
 SMTP_USE_SSL = os.environ.get("RECORDS_SMTP_SSL", "0") == "1"
 SMTP_VERIFY_TLS = os.environ.get("RECORDS_SMTP_VERIFY_TLS", "1") != "0"
 PUBLIC_URL = os.environ.get("RECORDS_PUBLIC_URL", "").rstrip("/")
-LOGIN_RATE_LIMIT_MAX_FAILURES = 5
-LOGIN_RATE_LIMIT_WINDOW_SECONDS = 15 * 60
-FORGOT_PASSWORD_COOLDOWN_SECONDS = 5 * 60
-
-_login_failures: dict[str, list[float]] = {}
-_last_forgot_password_sent_at: float | None = None
+TRUSTED_PROXY_HOSTS = frozenset({"127.0.0.1", "::1"})
+rate_limiter = AuthRateLimiter()
 
 app = FastAPI(title="Records")
 if PASSWORD_HASH or RECOVERY_EMAIL:
@@ -130,30 +125,22 @@ def auth_is_enabled(session: Session) -> bool:
 
 
 def login_rate_limit_key(request: Request) -> str:
-    tailscale_user = request.headers.get("Tailscale-User-Login", "").strip().lower()
-    if tailscale_user:
-        return f"ts:{tailscale_user}"
-    if request.client and request.client.host:
-        return f"ip:{request.client.host}"
+    client_host = request.client.host if request.client and request.client.host else ""
+    if client_host in TRUSTED_PROXY_HOSTS:
+        tailscale_user = request.headers.get("Tailscale-User-Login", "").strip().lower()
+        if tailscale_user:
+            return f"ts:{tailscale_user}"
+    if client_host:
+        return f"ip:{client_host}"
     return "global"
 
 
-def login_retry_after(key: str, now: float) -> int | None:
-    cutoff = now - LOGIN_RATE_LIMIT_WINDOW_SECONDS
-    for client_key in list(_login_failures):
-        recent = [ts for ts in _login_failures[client_key] if ts > cutoff]
-        if recent:
-            _login_failures[client_key] = recent
-        else:
-            del _login_failures[client_key]
-    failures = _login_failures.get(key)
-    if not failures or len(failures) < LOGIN_RATE_LIMIT_MAX_FAILURES:
-        return None
-    return max(1, math.ceil(failures[0] + LOGIN_RATE_LIMIT_WINDOW_SECONDS - now))
+def has_valid_public_url() -> bool:
+    return PUBLIC_URL.startswith(("http://", "https://"))
 
 
 def recovery_email_is_configured() -> bool:
-    return bool(RECOVERY_EMAIL and SMTP_HOST and SMTP_FROM_EMAIL and PUBLIC_URL.startswith(("http://", "https://")))
+    return bool(RECOVERY_EMAIL and SMTP_HOST and SMTP_FROM_EMAIL and has_valid_public_url())
 
 
 def normalize_email(value: str) -> str:
@@ -161,9 +148,16 @@ def normalize_email(value: str) -> str:
 
 
 def absolute_url(path: str) -> str:
-    if not PUBLIC_URL.startswith(("http://", "https://")):
+    if not has_valid_public_url():
         raise RuntimeError("RECORDS_PUBLIC_URL must be an http:// or https:// URL")
     return f"{PUBLIC_URL}{path}"
+
+
+def reset_token_is_valid(token: str, session: Session) -> bool:
+    return bool(
+        RECOVERY_EMAIL
+        and password_reset_token_is_valid(token, SESSION_SECRET, RECOVERY_EMAIL, current_password_hash(session))
+    )
 
 
 def send_password_reset_email(to_email: str, reset_url: str) -> None:
@@ -289,8 +283,7 @@ def login(request: Request, session: SessionDep, password: Annotated[str, Form()
     if not password_hash:
         return redirect("/")
     rate_key = login_rate_limit_key(request)
-    now = time.monotonic()
-    retry_after = login_retry_after(rate_key, now)
+    retry_after = rate_limiter.acquire_login_attempt(rate_key)
     if retry_after is not None:
         return templates.TemplateResponse(
             request,
@@ -303,12 +296,15 @@ def login(request: Request, session: SessionDep, password: Annotated[str, Form()
             status_code=429,
             headers={"Retry-After": str(retry_after)},
         )
-    if verify_password(password, password_hash):
-        _login_failures.pop(rate_key, None)
+    succeeded = False
+    try:
+        succeeded = verify_password(password, password_hash)
+    finally:
+        rate_limiter.complete_login_attempt(rate_key, succeeded=succeeded)
+    if succeeded:
         response = redirect(safe_next_url(next))
         set_auth_cookie(response, password_hash)
         return response
-    _login_failures.setdefault(rate_key, []).append(now)
     return templates.TemplateResponse(
         request,
         "login.html",
@@ -335,7 +331,6 @@ def forgot_password_form(request: Request):
 
 @app.post("/forgot-password", response_class=HTMLResponse)
 def forgot_password(request: Request, session: SessionDep, email: Annotated[str, Form()]):
-    global _last_forgot_password_sent_at
     if not recovery_email_is_configured():
         return templates.TemplateResponse(
             request,
@@ -348,28 +343,25 @@ def forgot_password(request: Request, session: SessionDep, email: Annotated[str,
             status_code=400,
         )
     requested_email = normalize_email(email)
-    now = time.monotonic()
-    throttled = (
-        _last_forgot_password_sent_at is not None
-        and (now - _last_forgot_password_sent_at) < FORGOT_PASSWORD_COOLDOWN_SECONDS
-    )
-    if not throttled and requested_email == RECOVERY_EMAIL:
-        token = create_password_reset_token(SESSION_SECRET, RECOVERY_EMAIL, current_password_hash(session))
-        reset_url = absolute_url(f"/reset-password?token={quote(token, safe='')}")
-        try:
-            send_password_reset_email(RECOVERY_EMAIL, reset_url)
-        except (OSError, smtplib.SMTPException):
-            return templates.TemplateResponse(
-                request,
-                "forgot_password.html",
-                {
-                    "error": "The reset email could not be sent. Check the server mail settings.",
-                    "sent": False,
-                    "email_configured": True,
-                },
-                status_code=500,
-            )
-        _last_forgot_password_sent_at = now
+    if requested_email == RECOVERY_EMAIL:
+        reset_slot = rate_limiter.acquire_password_reset_slot()
+        if reset_slot is not None:
+            token = create_password_reset_token(SESSION_SECRET, RECOVERY_EMAIL, current_password_hash(session))
+            reset_url = absolute_url(f"/reset-password?token={quote(token, safe='')}")
+            try:
+                send_password_reset_email(RECOVERY_EMAIL, reset_url)
+            except (OSError, smtplib.SMTPException):
+                rate_limiter.release_password_reset_slot(reset_slot)
+                return templates.TemplateResponse(
+                    request,
+                    "forgot_password.html",
+                    {
+                        "error": "The reset email could not be sent. Check the server mail settings.",
+                        "sent": False,
+                        "email_configured": True,
+                    },
+                    status_code=500,
+                )
     return templates.TemplateResponse(
         request,
         "forgot_password.html",
@@ -379,10 +371,7 @@ def forgot_password(request: Request, session: SessionDep, email: Annotated[str,
 
 @app.get("/reset-password", response_class=HTMLResponse)
 def reset_password_form(request: Request, session: SessionDep, token: str = ""):
-    valid = bool(
-        RECOVERY_EMAIL
-        and password_reset_token_is_valid(token, SESSION_SECRET, RECOVERY_EMAIL, current_password_hash(session))
-    )
+    valid = reset_token_is_valid(token, session)
     return templates.TemplateResponse(
         request,
         "reset_password.html",
@@ -399,11 +388,7 @@ def reset_password(
     password: Annotated[str, Form()],
     confirm_password: Annotated[str, Form()],
 ):
-    valid = bool(
-        RECOVERY_EMAIL
-        and password_reset_token_is_valid(token, SESSION_SECRET, RECOVERY_EMAIL, current_password_hash(session))
-    )
-    if not valid:
+    if not reset_token_is_valid(token, session):
         return templates.TemplateResponse(
             request,
             "reset_password.html",

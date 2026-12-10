@@ -56,6 +56,8 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_password_h
         smtp_host: str = "",
         smtp_from_email: str = "",
         public_url: str = "",
+        client_host: str = "testclient",
+        clock=None,
     ) -> TestClient:
         db_path = tmp_path / f"records-{len(engines)}.db"
         upload_dir = tmp_path / f"uploads-{len(engines)}"
@@ -76,10 +78,10 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_password_h
         monkeypatch.setattr(main, "SMTP_HOST", smtp_host)
         monkeypatch.setattr(main, "SMTP_FROM_EMAIL", smtp_from_email or recovery_email.strip().lower())
         monkeypatch.setattr(main, "PUBLIC_URL", public_url.rstrip("/"))
-        monkeypatch.setattr(main, "_login_failures", {})
-        monkeypatch.setattr(main, "_last_forgot_password_sent_at", None)
+        limiter = auth.AuthRateLimiter(clock=clock) if clock is not None else auth.AuthRateLimiter()
+        monkeypatch.setattr(main, "rate_limiter", limiter)
 
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=(client_host, 50000))
         client.__enter__()
         clients.append(client)
         return client

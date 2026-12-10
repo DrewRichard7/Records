@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
@@ -153,11 +155,15 @@ def test_login_rate_limit_blocks_after_five_failures_and_expires(
     make_client, test_password: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [1000.0]
-    monkeypatch.setattr(main.time, "monotonic", lambda: now[0])
-    client = make_client()
+    client = make_client(client_host="127.0.0.1", clock=lambda: now[0])
 
     for _ in range(5):
-        resp = client.post("/login", data={"password": "wrong", "next": "/"}, follow_redirects=False)
+        resp = client.post(
+            "/login",
+            data={"password": "wrong", "next": "/"},
+            headers={"Tailscale-User-Login": "alice@example.com"},
+            follow_redirects=False,
+        )
         assert resp.status_code == 401
 
     # 6th attempt is blocked with 429 before running PBKDF2 verify_password.
@@ -166,30 +172,92 @@ def test_login_rate_limit_blocks_after_five_failures_and_expires(
 
     with monkeypatch.context() as mp:
         mp.setattr(main, "verify_password", _must_not_verify)
-        blocked = client.post("/login", data={"password": test_password, "next": "/"}, follow_redirects=False)
+        blocked = client.post(
+            "/login",
+            data={"password": test_password, "next": "/"},
+            headers={"Tailscale-User-Login": "alice@example.com"},
+            follow_redirects=False,
+        )
     assert blocked.status_code == 429
     assert int(blocked.headers["Retry-After"]) >= 1
 
-    # Distinct Tailscale-User-Login user is tracked separately.
+    # From loopback (Tailscale Serve), a distinct Tailscale-User-Login is tracked separately.
     other_user = client.post(
         "/login",
         data={"password": test_password, "next": "/"},
-        headers={"Tailscale-User-Login": "other@example.com"},
+        headers={"Tailscale-User-Login": "bob@example.com"},
         follow_redirects=False,
     )
     assert other_user.status_code == 303
 
     # Advancing past the 15-minute window lifts the block.
-    now[0] += main.LOGIN_RATE_LIMIT_WINDOW_SECONDS + 1
-    recovered = client.post("/login", data={"password": test_password, "next": "/"}, follow_redirects=False)
+    now[0] += auth.LOGIN_RATE_LIMIT_WINDOW_SECONDS + 1
+    recovered = client.post(
+        "/login",
+        data={"password": test_password, "next": "/"},
+        headers={"Tailscale-User-Login": "alice@example.com"},
+        follow_redirects=False,
+    )
     assert recovered.status_code == 303
+
+
+def test_login_rate_limit_ignores_tailscale_header_from_non_loopback(make_client) -> None:
+    client = make_client(client_host="192.168.1.50")
+
+    for i in range(5):
+        resp = client.post(
+            "/login",
+            data={"password": "wrong", "next": "/"},
+            headers={"Tailscale-User-Login": f"spoofed-{i}@example.com"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 401
+
+    blocked = client.post(
+        "/login",
+        data={"password": "wrong", "next": "/"},
+        headers={"Tailscale-User-Login": "spoofed-new@example.com"},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 429
+
+
+def test_concurrent_login_burst_caps_in_flight_verifications() -> None:
+    limiter = auth.AuthRateLimiter(max_login_failures=5)
+    barrier = threading.Barrier(8)
+    entered = threading.Event()
+    release = threading.Event()
+    in_flight_count = 0
+    count_lock = threading.Lock()
+
+    def _worker() -> int | None:
+        nonlocal in_flight_count
+        barrier.wait()
+        retry_after = limiter.acquire_login_attempt("ip:127.0.0.1")
+        if retry_after is not None:
+            return retry_after
+        with count_lock:
+            in_flight_count += 1
+            if in_flight_count == 5:
+                entered.set()
+        release.wait(timeout=2)
+        limiter.complete_login_attempt("ip:127.0.0.1", succeeded=False)
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_worker) for _ in range(8)]
+        assert entered.wait(timeout=2)
+        release.set()
+        results = [f.result() for f in futures]
+
+    assert results.count(None) == 5
+    assert sum(1 for r in results if r is not None) == 3
 
 
 def test_forgot_password_rate_limit_sends_once_per_window(
     make_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [2000.0]
-    monkeypatch.setattr(main.time, "monotonic", lambda: now[0])
     sent: list[tuple[str, str]] = []
     monkeypatch.setattr(main, "send_password_reset_email", lambda to, url: sent.append((to, url)))
 
@@ -197,6 +265,7 @@ def test_forgot_password_rate_limit_sends_once_per_window(
         recovery_email="owner@example.com",
         smtp_host="smtp.example.com",
         public_url="https://records.example.ts.net",
+        clock=lambda: now[0],
     )
 
     # Non-matching address shows generic confirmation and does not consume cooldown.
@@ -219,10 +288,28 @@ def test_forgot_password_rate_limit_sends_once_per_window(
     assert len(sent) == 1
 
     # After 5 minutes, another email can be sent.
-    now[0] += main.FORGOT_PASSWORD_COOLDOWN_SECONDS
+    now[0] += auth.FORGOT_PASSWORD_COOLDOWN_SECONDS
     resp3 = client.post("/forgot-password", data={"email": "owner@example.com"})
     assert resp3.status_code == 200
     assert len(sent) == 2
+
+
+def test_concurrent_password_reset_burst_reserves_single_slot() -> None:
+    limiter = auth.AuthRateLimiter()
+    barrier = threading.Barrier(6)
+
+    def _worker() -> float | None:
+        barrier.wait()
+        return limiter.acquire_password_reset_slot()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = [f.result() for f in [pool.submit(_worker) for _ in range(6)]]
+
+    acquired = [slot for slot in results if slot is not None]
+    assert len(acquired) == 1
+    # Releasing on SMTP error allows a retry.
+    limiter.release_password_reset_slot(acquired[0])
+    assert limiter.acquire_password_reset_slot() is not None
 
 
 # --- S5: PUBLIC_URL required for password reset (never trust Host header) ---
