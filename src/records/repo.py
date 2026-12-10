@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import contains_eager, joinedload, selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 from sqlmodel import Session, col, select
 
 from records.models import AppSetting, Category, Entry, utc_now
@@ -315,8 +315,7 @@ def update_entry(
 
 
 def get_entry(session: Session, entry_id: int) -> Entry | None:
-    statement = select(Entry).where(Entry.id == entry_id).options(joinedload(Entry.category))
-    return session.exec(statement).one_or_none()
+    return session.get(Entry, entry_id)
 
 
 def delete_entry(session: Session, entry_id: int) -> bool:
@@ -396,11 +395,11 @@ def tag_counts(session: Session, limit: int | None = None) -> list[tuple[str, in
 def collection_stats(
     session: Session,
     *,
-    tags: list[tuple[str, int]] | None = None,
+    ranked_tag_counts: list[tuple[str, int]] | None = None,
 ) -> dict[str, int | str]:
     entry_count = count_entries(session)
     category_count = count_categories(session)
-    tag_list = tag_counts(session) if tags is None else tags
+    tag_list = tag_counts(session) if ranked_tag_counts is None else ranked_tag_counts
     creator_count = count_distinct_creators(session)
     file_count = count_entries_with_documents(session)
     top_tag = tag_list[0][0] if tag_list else ""

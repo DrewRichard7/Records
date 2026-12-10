@@ -139,6 +139,12 @@ def load_password_hash_cache(session: Session) -> str:
     return _cached_password_hash
 
 
+def set_password_hash(session: Session, new_hash: str) -> None:
+    global _cached_password_hash
+    repo.set_setting(session, PASSWORD_SETTING_KEY, new_hash)
+    _cached_password_hash = new_hash
+
+
 def current_password_hash(session: Session | None = None) -> str:
     if _cached_password_hash is not None:
         return _cached_password_hash
@@ -146,10 +152,6 @@ def current_password_hash(session: Session | None = None) -> str:
         return load_password_hash_cache(session)
     with get_session() as db_session:
         return load_password_hash_cache(db_session)
-
-
-def auth_is_enabled(session: Session | None = None) -> bool:
-    return bool(current_password_hash(session))
 
 
 def login_rate_limit_key(request: Request) -> str:
@@ -467,10 +469,8 @@ def reset_password(
             {"error": "The passwords did not match.", "token": token, "valid": True},
             status_code=400,
         )
-    global _cached_password_hash
     new_hash = hash_password(password)
-    repo.set_setting(session, PASSWORD_SETTING_KEY, new_hash)
-    _cached_password_hash = new_hash
+    set_password_hash(session, new_hash)
     response = redirect("/")
     set_auth_cookie(response, new_hash)
     return response
@@ -496,7 +496,7 @@ def home(request: Request, session: SessionDep):
 @app.get("/stats", response_class=HTMLResponse)
 def stats(request: Request, session: SessionDep):
     all_tags = repo.tag_counts(session)
-    summary = repo.collection_stats(session, tags=all_tags)
+    summary = repo.collection_stats(session, ranked_tag_counts=all_tags)
     categories = repo.top_categories(session)
     tags = all_tags[:12]
     creators = repo.top_creators(session)
