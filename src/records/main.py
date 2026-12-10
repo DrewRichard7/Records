@@ -1,15 +1,18 @@
-from contextlib import contextmanager
+import argparse
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from email.message import EmailMessage
 import os
 import socket
 import smtplib
 import ssl
+import sys
 from typing import Annotated, NamedTuple
 from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -27,7 +30,7 @@ from records.auth import (
 )
 from records import integrations
 from records import repo
-from records.db import DB_PATH, UPLOAD_DIR, get_session, init_db
+from records.db import UPLOAD_DIR, get_session, init_db
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -58,7 +61,16 @@ TRUSTED_PROXY_HOSTS = frozenset({"127.0.0.1", "::1"})
 rate_limiter = AuthRateLimiter()
 _cached_password_hash: str | None = None
 
-app = FastAPI(title="Records")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with get_session() as session:
+        if load_password_hash_cache(session) and not SESSION_SECRET:
+            raise RuntimeError("RECORDS_SESSION_SECRET is required when auth or password reset email is configured")
+    yield
+
+
+app = FastAPI(title="Records", lifespan=lifespan)
 if PASSWORD_HASH or RECOVERY_EMAIL:
     if not SESSION_SECRET:
         raise RuntimeError("RECORDS_SESSION_SECRET is required when auth or password reset email is configured")
@@ -93,7 +105,8 @@ def get_lan_ip() -> str | None:
 
 
 def print_startup_urls(host: str, port: int) -> None:
-    print(f"Records running at: http://127.0.0.1:{port}")
+    display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    print(f"Records running at: http://{display_host}:{port}")
     if host in {"0.0.0.0", "::"}:
         lan_ip = get_lan_ip()
         if lan_ip:
@@ -243,12 +256,7 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-@app.on_event("startup")
-def on_startup() -> None:
-    init_db()
-    with get_session() as session:
-        if load_password_hash_cache(session) and not SESSION_SECRET:
-            raise RuntimeError("RECORDS_SESSION_SECRET is required when auth or password reset email is configured")
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 def redirect(path: str) -> RedirectResponse:
@@ -483,7 +491,6 @@ def home(request: Request, session: SessionDep):
         request,
         "home.html",
         {
-            "db_path": DB_PATH,
             "category_count": stats["category_count"],
             "entry_count": stats["entry_count"],
             "stats": stats,
@@ -833,10 +840,29 @@ def search(
     return templates.TemplateResponse(request, template, context)
 
 
-def main() -> None:
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the Records web server.")
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("RECORDS_HOST", "127.0.0.1"),
+        help="Interface to bind (default: RECORDS_HOST or 127.0.0.1).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
-    host = "0.0.0.0"
+    args = parse_cli_args(argv)
+    host = args.host
     port = 8000
+    init_db()
+    with get_session() as session:
+        auth_enabled = bool(load_password_hash_cache(session))
+    if host in {"0.0.0.0", "::"} and not auth_enabled:
+        print(
+            f"WARNING: Binding to {host} with authentication disabled exposes read/write access on the LAN.",
+            file=sys.stderr,
+        )
     print_startup_urls(host, port)
     uvicorn.run("records.main:app", host=host, port=port, reload=False)

@@ -67,7 +67,6 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_password_h
         monkeypatch.setattr(db, "DB_PATH", db_path)
         monkeypatch.setattr(db, "UPLOAD_DIR", upload_dir)
         monkeypatch.setattr(db, "engine", engine)
-        monkeypatch.setattr(main, "DB_PATH", db_path)
         monkeypatch.setattr(main, "UPLOAD_DIR", upload_dir)
 
         effective_hash = (password_hash if password_hash is not None else test_password_hash) if auth_enabled else ""
