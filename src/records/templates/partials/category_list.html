@@ -9,6 +9,8 @@
         <span class="pill">{{ count }} entries</span>
       </a>
       <div class="category-row-actions">
+        <a class="category-view-link" href="/listening-room?category_id={{ category.id }}">Room</a>
+        <a class="category-view-link" href="/shelf?category_id={{ category.id }}">Shelf</a>
         <a href="/categories/{{ category.id }}/edit">Edit</a>
         <form action="/categories/{{ category.id }}/delete" method="post" hx-post="/categories/{{ category.id }}/delete" hx-target="#category-{{ category.id }}" hx-swap="outerHTML" hx-confirm="Delete this category and its entries?">
           <button class="link-button danger" type="submit">Delete</button>

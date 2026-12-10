@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Spine Shelf - Records{% endblock %}
+{% block content %}
+<div class="view-head">
+  <p class="terminal-prompt">&gt; spine shelf</p>
+  {% if shelves %}
+    <nav class="shelf-pills" aria-label="Choose a shelf">
+      {% for cat, count in shelves %}
+        <a class="shelf-pill" href="/shelf?category_id={{ cat.id }}"{% if active_shelf and active_shelf.id == cat.id %} aria-current="page"{% endif %}>{{ cat.name }} <span class="shelf-pill-count">{{ count }}</span></a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+</div>
+
+{% if active_shelf and spines %}
+  <div class="shelf-plank" role="group" aria-label="{{ active_shelf.name }} spines">
+    {% set category_id = active_shelf.id %}{% set selected_entry_id = selected_entry.id if selected_entry else None %}{% include "partials/spine_items.html" %}
+  </div>
+{% else %}
+  <div class="shelf-plank-empty">
+    <p class="muted">{% if active_shelf %}{{ active_shelf.name }} has no spines yet.{% else %}No shelves yet.{% endif %}</p>
+  </div>
+{% endif %}
+
+<section id="spine-card" class="spine-inspect-wrap" aria-live="polite">{% include "partials/spine_card.html" %}</section>
+{% endblock %}

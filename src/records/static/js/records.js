@@ -78,19 +78,6 @@ function setThemePreferences({ mode = currentColorMode(), theme = currentTheme()
   }
 }
 
-function floatingActions() {
-  return document.querySelector("[data-floating-actions]");
-}
-
-function setFloatingActionsOpen(isOpen) {
-  const actions = floatingActions();
-  const toggle = document.querySelector("[data-floating-actions-toggle]");
-  if (!actions || !toggle) return;
-  actions.classList.toggle("open", isOpen);
-  toggle.setAttribute("aria-expanded", String(isOpen));
-  toggle.setAttribute("aria-label", isOpen ? "Close quick actions" : "Open quick actions");
-}
-
 function setMenuOpen(isOpen) {
   const menu = document.querySelector("[data-menu]");
   const menuToggle = document.querySelector("[data-menu-toggle]");
@@ -202,32 +189,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (searchTrigger) {
       event.preventDefault();
       setMenuOpen(false);
-      setFloatingActionsOpen(false);
       openSearchModal();
       return;
     }
 
-    const floatingToggle = target.closest("[data-floating-actions-toggle]");
-    if (floatingToggle) {
-      event.preventDefault();
-      const actions = floatingActions();
-      setFloatingActionsOpen(!actions || !actions.classList.contains("open"));
-      return;
-    }
-
     if (target.closest("[data-theme-scheme]")) {
-      return;
-    }
-
-    const floatingAction = target.closest(".floating-action-item");
-    if (floatingAction) {
-      setFloatingActionsOpen(false);
-      return;
-    }
-
-    const actions = floatingActions();
-    if (actions && actions.classList.contains("open") && !target.closest("[data-floating-actions]")) {
-      setFloatingActionsOpen(false);
       return;
     }
 
@@ -268,9 +234,114 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+let pendingRefocus = null;
+
+function syncSelectedSpine(entryId, { scroll = false } = {}) {
+  const plank = document.querySelector(".shelf-plank");
+  if (!plank) return;
+  const id = entryId ? String(entryId) : "";
+  let matched = null;
+  plank.querySelectorAll("[data-spine]").forEach((spine) => {
+    const isMatch = Boolean(id && spine.getAttribute("data-entry-id") === id);
+    spine.classList.toggle("is-pulled", isMatch);
+    spine.setAttribute("aria-pressed", String(isMatch));
+    if (isMatch) {
+      matched = spine;
+    }
+  });
+  if (matched && scroll) {
+    const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    matched.scrollIntoView({ inline: "center", block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+}
+
+function currentInspectedEntryId() {
+  const card = document.querySelector("#spine-card [data-inspected-entry-id]");
+  return card ? card.getAttribute("data-inspected-entry-id") || "" : "";
+}
+
+function spinePickId(detail) {
+  if (detail === null || detail === undefined) return "";
+  if (typeof detail === "object") {
+    if ("value" in detail) return String(detail.value);
+    if ("id" in detail) return String(detail.id);
+    return "";
+  }
+  return String(detail);
+}
+
+document.addEventListener("htmx:beforeRequest", (event) => {
+  const source = event.detail && event.detail.elt;
+  if (!(source instanceof Element)) return;
+  if (document.activeElement !== source) {
+    pendingRefocus = null;
+    return;
+  }
+  const refocusKey = source.getAttribute("data-refocus");
+  if (refocusKey) {
+    pendingRefocus = { type: "refocus", key: refocusKey };
+  } else if (source.matches("[data-spine-more]")) {
+    const plank = source.closest(".shelf-plank");
+    const count = plank ? plank.querySelectorAll("[data-spine]").length : 0;
+    pendingRefocus = { type: "spine-more", offset: count };
+  } else {
+    pendingRefocus = null;
+  }
+});
+
+document.addEventListener("spine-pick", (event) => {
+  const id = spinePickId(event.detail);
+  if (!id || !/^\d+$/.test(id)) return;
+  syncSelectedSpine(id, { scroll: true });
+});
+
+function isTypingTarget(element) {
+  if (!(element instanceof Element)) return false;
+  if (element.isContentEditable) return true;
+  return Boolean(element.closest("input, textarea, select, [contenteditable='true']"));
+}
+
 document.addEventListener("htmx:afterSwap", (event) => {
-  if (event.target && event.target.matches && event.target.matches(".command-search-results")) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+
+  if (target.matches(".command-search-results")) {
     openSearchModal({ selectQuery: false });
+    return;
+  }
+
+  if (target.id === "spine-card") {
+    syncSelectedSpine(currentInspectedEntryId());
+    return;
+  }
+
+  if (target.matches(".shelf-plank") || target.closest(".shelf-plank")) {
+    syncSelectedSpine(currentInspectedEntryId());
+  }
+});
+
+document.addEventListener("htmx:afterSettle", () => {
+  if (document.querySelector(".shelf-plank")) {
+    syncSelectedSpine(currentInspectedEntryId());
+  }
+  if (!pendingRefocus) return;
+  const target = pendingRefocus;
+  pendingRefocus = null;
+
+  if (target.type === "refocus") {
+    const button = document.querySelector(`[data-refocus="${target.key}"]`);
+    if (button instanceof HTMLElement && !button.hasAttribute("disabled")) {
+      button.focus();
+    }
+    return;
+  }
+
+  if (target.type === "spine-more") {
+    const spines = document.querySelectorAll(".shelf-plank [data-spine]");
+    const nextFocus = spines[target.offset] || document.querySelector("[data-spine-more]");
+    if (nextFocus instanceof HTMLElement) {
+      nextFocus.focus();
+    }
   }
 });
 
@@ -284,13 +355,20 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     closeSearchModal({ clear: true });
-    setFloatingActionsOpen(false);
     return;
   }
 
   if (event.key === "Escape") {
     setMenuOpen(false);
-    setFloatingActionsOpen(false);
+  }
+
+  const isCommandK = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
+  const isSlash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey;
+  if ((isCommandK || isSlash) && !modalIsOpen && !isTypingTarget(active)) {
+    event.preventDefault();
+    setMenuOpen(false);
+    openSearchModal();
+    return;
   }
 
   if (event.key === "Enter" && active === search && modalIsOpen && search.value.trim()) {

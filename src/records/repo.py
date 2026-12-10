@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import contains_eager, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from sqlmodel import Session, col, select
 
 from records.models import AppSetting, Category, Entry, utc_now
@@ -23,7 +23,10 @@ def is_safe_http_url(value: str) -> bool:
     cleaned = value.strip()
     if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
         return False
-    parsed = urlsplit(cleaned)
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return False
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
@@ -328,8 +331,79 @@ def delete_entry(session: Session, entry_id: int) -> bool:
 
 
 def recent_entries(session: Session, limit: int = 8) -> list[Entry]:
-    statement = select(Entry).order_by(Entry.created_at.desc()).limit(limit).options(selectinload(Entry.category))
+    statement = (
+        select(Entry)
+        .order_by(Entry.created_at.desc(), Entry.id.desc())
+        .limit(limit)
+        .options(selectinload(Entry.category))
+    )
     return list(session.exec(statement))
+
+
+def random_entry(
+    session: Session, *, category_id: int | None = None, exclude_id: int | None = None
+) -> Entry | None:
+    statement = select(Entry).options(joinedload(Entry.category))
+    if category_id is not None:
+        statement = statement.where(Entry.category_id == category_id)
+    if exclude_id is not None:
+        statement = statement.where(Entry.id != exclude_id)
+    return session.exec(statement.order_by(func.random()).limit(1)).one_or_none()
+
+
+def recent_cover_urls_by_category(session: Session, *, per_category: int = 3) -> dict[int, list[str]]:
+    ranked = (
+        select(
+            Entry.category_id,
+            Entry.image_url,
+            func.row_number()
+            .over(
+                partition_by=Entry.category_id,
+                order_by=(Entry.created_at.desc(), Entry.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(
+            or_(
+                col(Entry.image_url).ilike("http://%"),
+                col(Entry.image_url).ilike("https://%"),
+            )
+        )
+        .subquery()
+    )
+    statement = (
+        select(ranked.c.category_id, ranked.c.image_url)
+        .where(ranked.c.rn <= per_category + 2)
+        .order_by(ranked.c.category_id, ranked.c.rn)
+    )
+    covers: dict[int, list[str]] = {}
+    for category_id, url in session.exec(statement):
+        if len(covers.get(category_id, ())) < per_category and is_safe_http_url(url):
+            covers.setdefault(category_id, []).append(url)
+    return covers
+
+
+def list_shelf_spines(
+    session: Session, *, category_id: int, offset: int = 0, limit: int = 100
+) -> tuple[list[Entry], bool]:
+    statement = (
+        select(Entry)
+        .where(Entry.category_id == category_id)
+        .options(joinedload(Entry.category))
+        .order_by(func.lower(Entry.title), Entry.id)
+        .offset(offset)
+        .limit(limit + 1)
+    )
+    rows = list(session.exec(statement))
+    has_more = len(rows) > limit
+    return rows[:limit], has_more
+
+
+def get_shelf_entry(session: Session, entry_id: int, *, category_id: int | None = None) -> Entry | None:
+    statement = select(Entry).where(Entry.id == entry_id).options(joinedload(Entry.category))
+    if category_id is not None:
+        statement = statement.where(Entry.category_id == category_id)
+    return session.exec(statement).one_or_none()
 
 
 def count_distinct_creators(session: Session) -> int:

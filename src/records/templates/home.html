@@ -1,56 +1,42 @@
 {% extends "base.html" %}
 {% block title %}Records{% endblock %}
 {% block content %}
-<section class="panel command-card home-overview">
-  <p class="terminal-prompt">&gt; home</p>
-  <div class="overview-stats">
-    <span><strong>{{ category_count }}</strong> categories</span>
-    <span><strong>{{ entry_count }}</strong> entries</span>
-    <span><strong>{{ stats.tag_count }}</strong> tags</span>
-    <span><strong>{{ stats.creator_count }}</strong> creators</span>
-  </div>
-  <p class="muted home-stat-note">
-    {% if stats.top_tag %}
-      Most-used tag: <a href="/search?tag={{ stats.top_tag|urlencode }}">{{ stats.top_tag }}</a>
-    {% else %}
-      Add tags to unlock collection patterns.
-    {% endif %}
-    <a href="/stats">View stats</a>
-  </p>
-  <button class="button search-launch" type="button" data-open-search>Search archive</button>
-</section>
-
-<div class="quick-actions home-actions">
-  <a class="button" href="/entries/new">New entry</a>
-  <a class="button secondary" href="/categories/new">New category</a>
-</div>
-
-<section class="panel recent-overview">
-  <div class="section-heading">
-    <h2>Recent</h2>
-    <a href="/search">View all</a>
-  </div>
-  <div class="row-list">
-    {% for entry in recent_entries[:3] %}
-      <div class="list-row">
-        <a class="list-row-main" href="/entries/{{ entry.id }}">
-          <span>
-            <strong>{{ entry.title }}</strong>
-            <span class="muted block">{% if entry.category %}{{ entry.category.name }}{% else %}Uncategorized{% endif %}</span>
-          </span>
-        </a>
-        <span class="list-row-meta">
-          {% if entry.tags %}
-            {% for tag in split_tags(entry.tags) %}
-              <a class="pill faint" href="/search?tag={{ tag|urlencode }}">{{ tag }}</a>
-            {% endfor %}
-          {% endif %}
-          {% if entry.document_filename %}<span class="pill">File</span>{% endif %}
+<section class="home-calm">
+  <h1 class="home-hush">{{ greeting }}</h1>
+  <p class="home-whisper muted">{% if entry_count == 0 %}Your archive is empty.{% else %}{{ entry_count }} record{{ '' if entry_count == 1 else 's' }} across {{ category_count }} {{ 'shelf' if category_count == 1 else 'shelves' }}, kept.{% endif %}</p>
+  <button class="home-search-trigger" type="button" data-open-search>
+    <span class="home-search-glyph" aria-hidden="true">⌕</span>
+    <span>Search the archive</span>
+    <kbd class="home-search-key" aria-hidden="true">/</kbd>
+  </button>
+  <ul class="home-ways">
+    <li>
+      <a class="home-way" href="/listening-room">
+        <span class="home-way-text">
+          <strong>Listening Room</strong>
+          <span class="muted">Flip through sleeves, covers, and shelves</span>
         </span>
-      </div>
-    {% else %}
-      <p class="muted">No entries yet.</p>
-    {% endfor %}
-  </div>
+        <span class="home-way-arrow" aria-hidden="true">→</span>
+      </a>
+    </li>
+    <li>
+      <a class="home-way" href="/broadsheet">
+        <span class="home-way-text">
+          <strong>Broadsheet</strong>
+          <span class="muted">Editorial catalog, ledger, and recent acquisitions</span>
+        </span>
+        <span class="home-way-arrow" aria-hidden="true">→</span>
+      </a>
+    </li>
+    <li>
+      <a class="home-way" href="/shelf">
+        <span class="home-way-text">
+          <strong>Spine Shelf</strong>
+          <span class="muted">Pull a spine straight off the plank</span>
+        </span>
+        <span class="home-way-arrow" aria-hidden="true">→</span>
+      </a>
+    </li>
+  </ul>
 </section>
 {% endblock %}
