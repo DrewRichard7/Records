@@ -1,5 +1,7 @@
 import argparse
+import json
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
 from pathlib import Path
 from email.message import EmailMessage
 import os
@@ -11,7 +13,8 @@ from typing import Annotated, NamedTuple
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Path as FastAPIPath
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -272,6 +275,26 @@ def is_image_attachment(entry) -> bool:
 templates.env.globals["is_image_attachment"] = is_image_attachment
 
 
+def time_of_day_greeting() -> str:
+    hour = datetime.now().astimezone().hour
+    if hour < 12:
+        return "Good morning."
+    if hour < 17:
+        return "Good afternoon."
+    return "Good evening."
+
+
+def entry_visual_kind(entry) -> str:
+    if entry.document_filename and not repo.is_safe_http_url(entry.image_url):
+        return "document"
+    if entry.category and integrations.category_lookup_kind(entry.category.name) == "vinyl":
+        return "vinyl"
+    return "book"
+
+
+templates.env.globals["entry_visual_kind"] = entry_visual_kind
+
+
 class SavedUpload(NamedTuple):
     filename: str
     original_name: str
@@ -488,18 +511,182 @@ def reset_password(
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, session: SessionDep):
-    stats = repo.collection_stats(session)
+    entry_count = repo.count_entries(session)
+    category_count = repo.count_categories(session)
     return templates.TemplateResponse(
         request,
         "home.html",
         {
-            "category_count": stats["category_count"],
-            "entry_count": stats["entry_count"],
-            "stats": stats,
-            "recent_entries": repo.recent_entries(session, limit=3),
-            "query": "",
+            "greeting": time_of_day_greeting(),
+            "entry_count": entry_count,
+            "category_count": category_count,
         },
     )
+
+
+@app.get("/listening-room", response_class=HTMLResponse)
+def listening_room(
+    request: Request, session: SessionDep, category_id: Annotated[int | None, Query(gt=0)] = None
+):
+    shelves = repo.list_categories_with_counts(session, sort_by="name")
+    selected_shelf = next((cat for cat, _ in shelves if cat.id == category_id), None)
+    if category_id is not None and selected_shelf is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    cover_urls = repo.recent_cover_urls_by_category(session, per_category=3)
+    entry = repo.random_entry(session, category_id=category_id)
+    total_in_scope = sum(count for cat, count in shelves if category_id is None or cat.id == category_id)
+    return templates.TemplateResponse(
+        request,
+        "listening_room.html",
+        {
+            "entry": entry,
+            "shelves": shelves,
+            "cover_urls": cover_urls,
+            "selected_category_id": category_id,
+            "selected_shelf": selected_shelf,
+            "can_flip": total_in_scope > 1,
+        },
+    )
+
+
+@app.get("/listening-room/spotlight", response_class=HTMLResponse)
+def listening_room_spotlight(
+    request: Request,
+    session: SessionDep,
+    category_id: Annotated[int | None, Query(gt=0)] = None,
+    exclude_id: Annotated[int | None, Query(gt=0)] = None,
+):
+    if category_id is not None and repo.get_category(session, category_id) is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    entry = repo.random_entry(session, category_id=category_id, exclude_id=exclude_id)
+    exhausted = False
+    if entry is None and exclude_id is not None:
+        entry = repo.get_shelf_entry(session, exclude_id, category_id=category_id)
+        exhausted = True
+    return templates.TemplateResponse(
+        request,
+        "partials/room_piece.html",
+        {"entry": entry, "selected_category_id": category_id, "can_flip": bool(entry and not exhausted)},
+    )
+
+
+@app.get("/broadsheet", response_class=HTMLResponse)
+def broadsheet(request: Request, session: SessionDep):
+    shelves = repo.list_categories_with_counts(session, sort_by="name")
+    entry_count = sum(count for _, count in shelves)
+    featured = repo.random_entry(session)
+    recent = repo.recent_entries(session, limit=4)
+    return templates.TemplateResponse(
+        request,
+        "broadsheet.html",
+        {
+            "featured": featured,
+            "can_shuffle": entry_count > 1,
+            "shelves": shelves,
+            "entry_count": entry_count,
+            "recent": recent,
+            "today_label": datetime.now().astimezone().strftime("%B %d, %Y"),
+        },
+    )
+
+
+@app.get("/broadsheet/featured", response_class=HTMLResponse)
+def broadsheet_featured(
+    request: Request, session: SessionDep, exclude_id: Annotated[int | None, Query(gt=0)] = None
+):
+    featured = repo.random_entry(session, exclude_id=exclude_id)
+    exhausted = False
+    if featured is None and exclude_id is not None:
+        featured = repo.get_shelf_entry(session, exclude_id)
+        exhausted = True
+    return templates.TemplateResponse(
+        request,
+        "partials/table_feature.html",
+        {"featured": featured, "can_shuffle": bool(featured and not exhausted)},
+    )
+
+
+@app.get("/shelf", response_class=HTMLResponse)
+def shelf(request: Request, session: SessionDep, category_id: Annotated[int | None, Query(gt=0)] = None):
+    shelves = repo.list_categories_with_counts(session, sort_by="name")
+    if category_id is not None:
+        active_shelf = next((cat for cat, _ in shelves if cat.id == category_id), None)
+        if active_shelf is None:
+            raise HTTPException(status_code=404, detail="Category not found")
+    else:
+        active_shelf, _ = max(shelves, key=lambda shelf_with_count: shelf_with_count[1], default=(None, 0))
+
+    if active_shelf is not None:
+        spines, has_more = repo.list_shelf_spines(session, category_id=active_shelf.id, offset=0, limit=100)
+        selected_entry = spines[0] if spines else None
+    else:
+        spines, has_more, selected_entry = [], False, None
+    return templates.TemplateResponse(
+        request,
+        "shelf.html",
+        {
+            "shelves": shelves,
+            "active_shelf": active_shelf,
+            "spines": spines,
+            "has_more": has_more,
+            "next_offset": len(spines),
+            "selected_entry": selected_entry,
+        },
+    )
+
+
+@app.get("/shelf/spines", response_class=HTMLResponse)
+def shelf_spines(
+    request: Request,
+    session: SessionDep,
+    category_id: Annotated[int, Query(gt=0)],
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    if repo.get_category(session, category_id) is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    spines, has_more = repo.list_shelf_spines(session, category_id=category_id, offset=offset, limit=100)
+    return templates.TemplateResponse(
+        request,
+        "partials/spine_items.html",
+        {
+            "spines": spines,
+            "category_id": category_id,
+            "has_more": has_more,
+            "next_offset": offset + len(spines),
+            "selected_entry_id": None,
+        },
+    )
+
+
+@app.get("/shelf/inspect/{entry_id}", response_class=HTMLResponse)
+def shelf_inspect(
+    request: Request,
+    session: SessionDep,
+    entry_id: Annotated[int, FastAPIPath(gt=0)],
+    category_id: Annotated[int | None, Query(gt=0)] = None,
+):
+    entry = repo.get_shelf_entry(session, entry_id, category_id=category_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return templates.TemplateResponse(request, "partials/spine_card.html", {"selected_entry": entry})
+
+
+@app.get("/shelf/random", response_class=HTMLResponse)
+def shelf_random(
+    request: Request,
+    session: SessionDep,
+    category_id: Annotated[int, Query(gt=0)],
+    exclude_id: Annotated[int | None, Query(gt=0)] = None,
+):
+    if repo.get_category(session, category_id) is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    entry = repo.random_entry(session, category_id=category_id, exclude_id=exclude_id)
+    if entry is None and exclude_id is not None:
+        entry = repo.get_shelf_entry(session, exclude_id, category_id=category_id)
+    response = templates.TemplateResponse(request, "partials/spine_card.html", {"selected_entry": entry})
+    if entry is not None:
+        response.headers["HX-Trigger"] = json.dumps({"spine-pick": entry.id})
+    return response
 
 
 @app.get("/stats", response_class=HTMLResponse)
