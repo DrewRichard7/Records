@@ -32,11 +32,11 @@ from records.db import DB_PATH, UPLOAD_DIR, get_session, init_db
 BASE_DIR = Path(__file__).resolve().parent
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 ALLOWED_UPLOAD_TYPES = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "application/pdf": ".pdf",
+    "image/jpeg": (".jpg", lambda header: header.startswith(b"\xff\xd8\xff")),
+    "image/png": (".png", lambda header: header.startswith(b"\x89PNG\r\n\x1a\n")),
+    "image/webp": (".webp", lambda header: len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"),
+    "image/gif": (".gif", lambda header: header.startswith((b"GIF87a", b"GIF89a"))),
+    "application/pdf": (".pdf", lambda header: header.startswith(b"%PDF-")),
 }
 PASSWORD_HASH = os.environ.get("RECORDS_PASSWORD_HASH", "")
 SESSION_SECRET = os.environ.get("RECORDS_SESSION_SECRET", "")
@@ -248,28 +248,15 @@ def is_image_attachment(entry) -> bool:
 templates.env.globals["is_image_attachment"] = is_image_attachment
 
 
-def upload_matches_magic_bytes(content_type: str, header: bytes) -> bool:
-    if content_type == "image/jpeg":
-        return header.startswith(b"\xff\xd8\xff")
-    if content_type == "image/png":
-        return header.startswith(b"\x89PNG\r\n\x1a\n")
-    if content_type == "image/gif":
-        return header.startswith((b"GIF87a", b"GIF89a"))
-    if content_type == "image/webp":
-        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
-    if content_type == "application/pdf":
-        return header.startswith(b"%PDF-")
-    return False
-
-
 def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
     if upload is None or not upload.filename:
         return None
 
     content_type = upload.content_type or ""
-    suffix = ALLOWED_UPLOAD_TYPES.get(content_type)
-    if suffix is None:
+    upload_spec = ALLOWED_UPLOAD_TYPES.get(content_type)
+    if upload_spec is None:
         raise HTTPException(status_code=400, detail="Upload must be a JPG, PNG, WebP, GIF, or PDF file")
+    suffix, matches_magic_bytes = upload_spec
 
     stored_name = f"{uuid4().hex}{suffix}"
     target = UPLOAD_DIR / stored_name
@@ -277,7 +264,7 @@ def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
     too_large = False
     try:
         first_chunk = upload.file.read(1024 * 1024)
-        if not upload_matches_magic_bytes(content_type, first_chunk[:12]):
+        if not matches_magic_bytes(first_chunk[:12]):
             raise HTTPException(status_code=400, detail="Upload contents do not match the declared file type")
         with target.open("wb") as output:
             chunk = first_chunk
