@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import create_engine
 
 # Point default DB/uploads to a scratch directory before importing records.db
 # so pytest never touches a developer's local ./records.db or ./uploads.
@@ -62,7 +61,7 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_password_h
         db_path = tmp_path / f"records-{len(engines)}.db"
         upload_dir = tmp_path / f"uploads-{len(engines)}"
         upload_dir.mkdir(parents=True, exist_ok=True)
-        engine = create_engine(f"sqlite:///{db_path}", echo=False)
+        engine = db.build_engine(db_path)
         engines.append(engine)
 
         monkeypatch.setattr(db, "DB_PATH", db_path)
