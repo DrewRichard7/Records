@@ -1,4 +1,5 @@
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from sqlalchemy import case, func, or_
 from sqlmodel import Session, col, select
@@ -10,6 +11,23 @@ SORT_COLUMNS = {
         "Creator": Entry.creator,
         "Created": Entry.created_at,
         }
+
+
+def is_safe_http_url(value: str) -> bool:
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return False
+    parsed = urlsplit(cleaned)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def normalize_http_url(value: str, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if not is_safe_http_url(cleaned):
+        raise ValueError(f"{field_name} must be an http:// or https:// URL")
+    return cleaned
 
 
 def get_setting(session: Session, key: str) -> str:
@@ -119,6 +137,8 @@ def create_entry(
     """
     takes in variables from the Entry model defined in models.py and set in db.py and adds them to the records.db
     """
+    normalized_source_url = normalize_http_url(source_url, "Source URL")
+    normalized_image_url = normalize_http_url(image_url, "Image URL")
     now = utc_now()
     entry = Entry(
             category_id=category_id,
@@ -126,8 +146,8 @@ def create_entry(
             creator=creator.strip(),
             tags=tags.strip(),
             notes=notes.strip(),
-            source_url=source_url.strip(),
-            image_url=image_url.strip(),
+            source_url=normalized_source_url,
+            image_url=normalized_image_url,
             document_filename=document_filename.strip(),
             document_original_name=document_original_name.strip(),
             document_content_type=document_content_type.strip(),
@@ -222,13 +242,16 @@ def update_entry(
     if entry is None:
         return None
 
+    normalized_source_url = normalize_http_url(source_url, "Source URL")
+    normalized_image_url = normalize_http_url(image_url, "Image URL")
+
     entry.category_id = category_id
     entry.title = title.strip()
     entry.creator = creator.strip()
     entry.tags = tags.strip()
     entry.notes = notes.strip()
-    entry.source_url = source_url.strip()
-    entry.image_url = image_url.strip()
+    entry.source_url = normalized_source_url
+    entry.image_url = normalized_image_url
     if document_filename is not None:
         entry.document_filename = document_filename.strip()
     if document_original_name is not None:

@@ -9,25 +9,9 @@
   <link rel="manifest" href="{{ url_for('static', path='site.webmanifest') }}">
   <meta name="theme-color" content="#151925">
   <meta name="apple-mobile-web-app-title" content="Records">
-  <script>
-    (() => {
-      const root = document.documentElement;
-      const readPreference = (key, fallback) => {
-        try {
-          return localStorage.getItem(key) || fallback;
-        } catch {
-          return fallback;
-        }
-      };
-      const supportedThemes = ["default", "tokyonight", "gruvbox", "ravelry", "miasma", "zen", "rose-pine", "everforest", "newspaper"];
-      const mode = readPreference("records-color-mode", "dark");
-      const theme = readPreference("records-theme", "default");
-      root.dataset.theme = supportedThemes.includes(theme) ? theme : "default";
-      root.dataset.colorMode = mode === "light" ? "light" : "dark";
-    })();
-  </script>
+  <script src="{{ url_for('static', path='js/theme-init.js') }}?v=1"></script>
   <link rel="stylesheet" href="{{ url_for('static', path='css/records.css') }}?v=floating-theme-2">
-  <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
+  <script src="{{ url_for('static', path='js/htmx.min.js') }}?v=2.0.4" defer></script>
   <script src="{{ url_for('static', path='js/records.js') }}?v=floating-theme-2" defer></script>
 </head>
 <body>

@@ -32,11 +32,11 @@ from records.db import DB_PATH, UPLOAD_DIR, get_session, init_db
 BASE_DIR = Path(__file__).resolve().parent
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 ALLOWED_UPLOAD_TYPES = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "application/pdf": ".pdf",
+    "image/jpeg": (".jpg", lambda header: header.startswith(b"\xff\xd8\xff")),
+    "image/png": (".png", lambda header: header.startswith(b"\x89PNG\r\n\x1a\n")),
+    "image/webp": (".webp", lambda header: len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"),
+    "image/gif": (".gif", lambda header: header.startswith((b"GIF87a", b"GIF89a"))),
+    "application/pdf": (".pdf", lambda header: header.startswith(b"%PDF-")),
 }
 PASSWORD_HASH = os.environ.get("RECORDS_PASSWORD_HASH", "")
 SESSION_SECRET = os.environ.get("RECORDS_SESSION_SECRET", "")
@@ -64,6 +64,21 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 templates.env.filters["date"] = repo.format_datetime
 templates.env.globals["split_tags"] = repo.split_tags
+templates.env.globals["is_safe_http_url"] = repo.is_safe_http_url
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "img-src 'self' https: data:; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'none'; "
+        "form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
 
 
 def get_lan_ip() -> str | None:
@@ -206,6 +221,14 @@ async def require_login(request: Request, call_next):
     return redirect(f"/login?next={quote(next_url, safe='')}")
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    return response
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
@@ -230,22 +253,28 @@ def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
         return None
 
     content_type = upload.content_type or ""
-    suffix = ALLOWED_UPLOAD_TYPES.get(content_type)
-    if suffix is None:
+    upload_spec = ALLOWED_UPLOAD_TYPES.get(content_type)
+    if upload_spec is None:
         raise HTTPException(status_code=400, detail="Upload must be a JPG, PNG, WebP, GIF, or PDF file")
+    suffix, matches_magic_bytes = upload_spec
 
     stored_name = f"{uuid4().hex}{suffix}"
     target = UPLOAD_DIR / stored_name
     size = 0
     too_large = False
     try:
+        first_chunk = upload.file.read(1024 * 1024)
+        if not matches_magic_bytes(first_chunk[:12]):
+            raise HTTPException(status_code=400, detail="Upload contents do not match the declared file type")
         with target.open("wb") as output:
-            while chunk := upload.file.read(1024 * 1024):
+            chunk = first_chunk
+            while chunk:
                 size += len(chunk)
                 if size > MAX_UPLOAD_SIZE:
                     too_large = True
                     break
                 output.write(chunk)
+                chunk = upload.file.read(1024 * 1024)
     finally:
         upload.file.close()
     if too_large:
@@ -596,19 +625,24 @@ def create_entry(
     if not title.strip():
         raise HTTPException(status_code=400, detail="Entry title is required")
     saved_upload = save_upload(document)
-    entry = repo.create_entry(
-        session,
-        category_id=category_id,
-        title=title,
-        creator=creator,
-        notes=notes,
-        tags=tags,
-        source_url=source_url,
-        image_url=image_url,
-        document_filename=saved_upload[0] if saved_upload else "",
-        document_original_name=saved_upload[1] if saved_upload else "",
-        document_content_type=saved_upload[2] if saved_upload else "",
-    )
+    try:
+        entry = repo.create_entry(
+            session,
+            category_id=category_id,
+            title=title,
+            creator=creator,
+            notes=notes,
+            tags=tags,
+            source_url=source_url,
+            image_url=image_url,
+            document_filename=saved_upload[0] if saved_upload else "",
+            document_original_name=saved_upload[1] if saved_upload else "",
+            document_content_type=saved_upload[2] if saved_upload else "",
+        )
+    except ValueError as exc:
+        if saved_upload:
+            remove_upload(saved_upload[0])
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return redirect(f"/entries/{entry.id}")
 
 
@@ -666,21 +700,28 @@ def update_entry(
         raise HTTPException(status_code=404, detail="Entry not found")
     old_document_filename = current_entry.document_filename
     saved_upload = save_upload(document)
-    entry = repo.update_entry(
-        session,
-        entry_id,
-        category_id=category_id,
-        title=title,
-        creator=creator,
-        notes=notes,
-        tags=tags,
-        source_url=source_url,
-        image_url=image_url,
-        document_filename=saved_upload[0] if saved_upload else None,
-        document_original_name=saved_upload[1] if saved_upload else None,
-        document_content_type=saved_upload[2] if saved_upload else None,
-    )
+    try:
+        entry = repo.update_entry(
+            session,
+            entry_id,
+            category_id=category_id,
+            title=title,
+            creator=creator,
+            notes=notes,
+            tags=tags,
+            source_url=source_url,
+            image_url=image_url,
+            document_filename=saved_upload[0] if saved_upload else None,
+            document_original_name=saved_upload[1] if saved_upload else None,
+            document_content_type=saved_upload[2] if saved_upload else None,
+        )
+    except ValueError as exc:
+        if saved_upload:
+            remove_upload(saved_upload[0])
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if entry is None:
+        if saved_upload:
+            remove_upload(saved_upload[0])
         raise HTTPException(status_code=404, detail="Entry not found")
     if saved_upload:
         remove_upload(old_document_filename)
