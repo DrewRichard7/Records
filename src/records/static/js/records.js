@@ -82,13 +82,22 @@ function floatingActions() {
   return document.querySelector("[data-floating-actions]");
 }
 
-function setFloatingActionsOpen(isOpen) {
+function setFloatingActionsOpen(isOpen, { restoreFocus = false } = {}) {
   const actions = floatingActions();
   const toggle = document.querySelector("[data-floating-actions-toggle]");
+  const tray = document.querySelector("[data-floating-actions-tray]");
   if (!actions || !toggle) return;
+  const focusInsideTray = Boolean(tray && document.activeElement && tray.contains(document.activeElement));
   actions.classList.toggle("open", isOpen);
   toggle.setAttribute("aria-expanded", String(isOpen));
   toggle.setAttribute("aria-label", isOpen ? "Close quick actions" : "Open quick actions");
+  if (tray) {
+    tray.inert = !isOpen;
+    tray.setAttribute("aria-hidden", String(!isOpen));
+  }
+  if (!isOpen && (restoreFocus || focusInsideTray)) {
+    toggle.focus();
+  }
 }
 
 function currentFabPosition() {
@@ -168,14 +177,84 @@ document.addEventListener("DOMContentLoaded", () => {
   setThemePreferences();
   setFabPosition();
 
-  let suppressNextFabClick = false;
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    setThemePreferences({
+      mode: readPreference("records-color-mode", currentColorMode()),
+      theme: readPreference("records-theme", currentTheme()),
+    });
+    setFabPosition(readPreference("records-fab-position", currentFabPosition()));
+    setFloatingActionsOpen(false);
+  });
+
+  let suppressFabClickUntil = 0;
 
   const fabToggle = document.querySelector("[data-floating-actions-toggle]");
   if (fabToggle) {
     let dragState = null;
 
+    const cleanupDrag = ({ commit = false } = {}) => {
+      if (!dragState) return;
+      const finished = dragState;
+      dragState = null;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      const actions = floatingActions();
+      if (!finished.moved || !actions) return;
+
+      const centerX = finished.currentLeft + actions.offsetWidth / 2;
+      const ratio = window.innerWidth > 0 ? centerX / window.innerWidth : 0.5;
+
+      actions.style.left = "";
+      actions.style.transform = "";
+      actions.classList.remove("is-dragging");
+      if (commit) {
+        const nextPos = ratio < 0.34 ? "left" : ratio > 0.66 ? "right" : "center";
+        setFabPosition(nextPos);
+      }
+      suppressFabClickUntil = Date.now() + 350;
+    };
+
+    const handlePointerMove = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+        cleanupDrag({ commit: false });
+        return;
+      }
+      const dx = event.clientX - dragState.startX;
+      const dy = event.clientY - dragState.startY;
+      if (!dragState.moved) {
+        if (Math.hypot(dx, dy) < 10) return;
+        dragState.moved = true;
+        suppressFabClickUntil = Date.now() + 350;
+        setFloatingActionsOpen(false);
+        const actions = floatingActions();
+        if (actions) actions.classList.add("is-dragging");
+      }
+      const actions = floatingActions();
+      if (!actions) return;
+      const margin = 12;
+      const maxLeft = Math.max(margin, window.innerWidth - actions.offsetWidth - margin);
+      const clampedLeft = Math.min(maxLeft, Math.max(margin, dragState.startLeft + dx));
+      dragState.currentLeft = clampedLeft;
+      actions.style.left = `${clampedLeft}px`;
+      actions.style.transform = "none";
+    };
+
+    const handlePointerUp = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      cleanupDrag({ commit: true });
+    };
+
+    const handlePointerCancel = (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      cleanupDrag({ commit: false });
+    };
+
     fabToggle.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 && event.pointerType === "mouse") return;
+      if (dragState) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
       const actions = floatingActions();
       if (!actions) return;
       const rect = actions.getBoundingClientRect();
@@ -187,57 +266,20 @@ document.addEventListener("DOMContentLoaded", () => {
         currentLeft: rect.left,
         moved: false,
       };
-    });
-
-    fabToggle.addEventListener("pointermove", (event) => {
-      if (!dragState || event.pointerId !== dragState.pointerId) return;
-      const dx = event.clientX - dragState.startX;
-      const dy = event.clientY - dragState.startY;
-      if (!dragState.moved) {
-        if (Math.hypot(dx, dy) < 10) return;
-        dragState.moved = true;
-        suppressNextFabClick = true;
-        setFloatingActionsOpen(false);
-        const actions = floatingActions();
-        if (actions) actions.classList.add("is-dragging");
-        try {
-          fabToggle.setPointerCapture(event.pointerId);
-        } catch {
-          // Ignore capture errors on synthetic pointer events.
-        }
+      try {
+        fabToggle.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic pointer events.
       }
-      const actions = floatingActions();
-      if (!actions) return;
-      const margin = 12;
-      const maxLeft = Math.max(margin, window.innerWidth - actions.offsetWidth - margin);
-      const clampedLeft = Math.min(maxLeft, Math.max(margin, dragState.startLeft + dx));
-      dragState.currentLeft = clampedLeft;
-      actions.style.left = `${clampedLeft}px`;
-      actions.style.transform = "none";
+      window.addEventListener("pointermove", handlePointerMove);
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerCancel);
     });
 
-    const finishDrag = (event) => {
+    fabToggle.addEventListener("lostpointercapture", (event) => {
       if (!dragState || event.pointerId !== dragState.pointerId) return;
-      const finished = dragState;
-      dragState = null;
-      const actions = floatingActions();
-      if (!finished.moved || !actions) return;
-
-      const centerX = finished.currentLeft + actions.offsetWidth / 2;
-      const ratio = window.innerWidth > 0 ? centerX / window.innerWidth : 0.5;
-      const nextPos = ratio < 0.34 ? "left" : ratio > 0.66 ? "right" : "center";
-
-      actions.style.left = "";
-      actions.style.transform = "";
-      actions.classList.remove("is-dragging");
-      setFabPosition(nextPos);
-      window.setTimeout(() => {
-        suppressNextFabClick = false;
-      }, 0);
-    };
-
-    fabToggle.addEventListener("pointerup", finishDrag);
-    fabToggle.addEventListener("pointercancel", finishDrag);
+      cleanupDrag({ commit: false });
+    });
   }
 
   if (menuToggle && menu) {
@@ -307,8 +349,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const floatingToggle = target.closest("[data-floating-actions-toggle]");
     if (floatingToggle) {
       event.preventDefault();
-      if (suppressNextFabClick) {
-        suppressNextFabClick = false;
+      if (Date.now() < suppressFabClickUntil) {
+        suppressFabClickUntil = 0;
         return;
       }
       const actions = floatingActions();
@@ -336,7 +378,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const actions = floatingActions();
     if (actions && actions.classList.contains("open") && !target.closest("[data-floating-actions]")) {
       setFloatingActionsOpen(false);
-      return;
     }
 
     if (target.closest("[data-close-search]")) {
@@ -502,8 +543,10 @@ document.addEventListener("keydown", (event) => {
   }
 
   if (event.key === "Escape") {
+    const actions = floatingActions();
+    const shouldRestoreFabFocus = Boolean(actions && actions.classList.contains("open") && active && actions.contains(active));
     setMenuOpen(false);
-    setFloatingActionsOpen(false);
+    setFloatingActionsOpen(false, { restoreFocus: shouldRestoreFabFocus });
   }
 
   const isCommandK = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";

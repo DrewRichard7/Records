@@ -99,6 +99,8 @@ def test_home_renders_calm_overview_and_empty_states(make_client) -> None:
     assert 'data-fab-position-option="center"' in empty_resp.text
     assert 'data-fab-position-option="right"' in empty_resp.text
     assert 'id="floating-theme-scheme"' in empty_resp.text
+    assert 'data-floating-actions-tray aria-hidden="true" inert' in empty_resp.text
+    assert 'class="segmented fab-position-control" role="group"' in empty_resp.text
     assert 'class="dock"' not in empty_resp.text
 
     # All curated views also render cleanly when archive has 0 entries and 0 categories
@@ -336,7 +338,7 @@ def test_archive_views_sql_query_budgets_under_auth(make_client, test_password: 
         assert len(queries) <= max_queries, f"{path} ran {len(queries)} queries (budget {max_queries}): {queries}"
 
 
-def test_review_regressions_bounded_covers_dock_aria_live_regions_and_single_spine(make_client) -> None:
+def test_review_regressions_bounded_covers_floating_tool_live_regions_and_single_spine(make_client) -> None:
     client = make_client(auth_enabled=False)
     ids = _seed_curated_archive()
 
