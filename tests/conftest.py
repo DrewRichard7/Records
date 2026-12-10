@@ -79,6 +79,7 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_password_h
         monkeypatch.setattr(main, "PUBLIC_URL", public_url.rstrip("/"))
         limiter = auth.AuthRateLimiter(clock=clock) if clock is not None else auth.AuthRateLimiter()
         monkeypatch.setattr(main, "rate_limiter", limiter)
+        monkeypatch.setattr(main, "_cached_password_hash", None)
 
         client = TestClient(main.app, client=(client_host, 50000))
         client.__enter__()

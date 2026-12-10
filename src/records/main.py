@@ -56,6 +56,7 @@ SMTP_VERIFY_TLS = os.environ.get("RECORDS_SMTP_VERIFY_TLS", "1") != "0"
 PUBLIC_URL = os.environ.get("RECORDS_PUBLIC_URL", "").rstrip("/")
 TRUSTED_PROXY_HOSTS = frozenset({"127.0.0.1", "::1"})
 rate_limiter = AuthRateLimiter()
+_cached_password_hash: str | None = None
 
 app = FastAPI(title="Records")
 if PASSWORD_HASH or RECOVERY_EMAIL:
@@ -132,11 +133,22 @@ def set_auth_cookie(response: Response, password_hash: str) -> None:
     )
 
 
-def current_password_hash(session: Session) -> str:
-    return repo.get_setting(session, PASSWORD_SETTING_KEY) or PASSWORD_HASH
+def load_password_hash_cache(session: Session) -> str:
+    global _cached_password_hash
+    _cached_password_hash = repo.get_setting(session, PASSWORD_SETTING_KEY) or PASSWORD_HASH
+    return _cached_password_hash
 
 
-def auth_is_enabled(session: Session) -> bool:
+def current_password_hash(session: Session | None = None) -> str:
+    if _cached_password_hash is not None:
+        return _cached_password_hash
+    if session is not None:
+        return load_password_hash_cache(session)
+    with get_session() as db_session:
+        return load_password_hash_cache(db_session)
+
+
+def auth_is_enabled(session: Session | None = None) -> bool:
     return bool(current_password_hash(session))
 
 
@@ -209,8 +221,7 @@ async def require_login(request: Request, call_next):
     path = request.scope.get("path", "")
     if auth_is_public_path(path):
         return await call_next(request)
-    with get_session() as session:
-        password_hash = current_password_hash(session)
+    password_hash = current_password_hash()
     if not password_hash:
         return await call_next(request)
     if request_is_authenticated(request, password_hash):
@@ -234,7 +245,7 @@ async def add_security_headers(request: Request, call_next):
 def on_startup() -> None:
     init_db()
     with get_session() as session:
-        if auth_is_enabled(session) and not SESSION_SECRET:
+        if load_password_hash_cache(session) and not SESSION_SECRET:
             raise RuntimeError("RECORDS_SESSION_SECRET is required when auth or password reset email is configured")
 
 
@@ -456,8 +467,10 @@ def reset_password(
             {"error": "The passwords did not match.", "token": token, "valid": True},
             status_code=400,
         )
+    global _cached_password_hash
     new_hash = hash_password(password)
     repo.set_setting(session, PASSWORD_SETTING_KEY, new_hash)
+    _cached_password_hash = new_hash
     response = redirect("/")
     set_auth_cookie(response, new_hash)
     return response
@@ -465,18 +478,16 @@ def reset_password(
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, session: SessionDep):
-    categories_with_counts = repo.list_categories_with_counts(session)
     stats = repo.collection_stats(session)
     return templates.TemplateResponse(
         request,
         "home.html",
         {
             "db_path": DB_PATH,
-            "categories": categories_with_counts,
             "category_count": stats["category_count"],
             "entry_count": stats["entry_count"],
             "stats": stats,
-            "recent_entries": repo.recent_entries(session),
+            "recent_entries": repo.recent_entries(session, limit=3),
             "query": "",
         },
     )
@@ -484,9 +495,10 @@ def home(request: Request, session: SessionDep):
 
 @app.get("/stats", response_class=HTMLResponse)
 def stats(request: Request, session: SessionDep):
-    summary = repo.collection_stats(session)
+    all_tags = repo.tag_counts(session)
+    summary = repo.collection_stats(session, tags=all_tags)
     categories = repo.top_categories(session)
-    tags = repo.tag_counts(session, limit=12)
+    tags = all_tags[:12]
     creators = repo.top_creators(session)
     max_category_count = max((count for _, count in categories), default=0)
     max_tag_count = max((count for _, count in tags), default=0)
@@ -560,15 +572,17 @@ def category_detail(
     if category is None:
         raise HTTPException(status_code=404, detail="Category not found")
     entries = repo.list_entries(session, category_id=category_id, creator=creator, tag=tag)
+    is_partial = wants_partial(request)
     context = {
         "category": category,
         "entries": entries,
-        "creators": repo.distinct_creators(session, category_id),
-        "tags": repo.distinct_tags(session, category_id),
         "selected_creator": creator,
         "selected_tag": tag,
     }
-    template = "partials/entry_list.html" if wants_partial(request) else "category_detail.html"
+    if not is_partial:
+        context["creators"] = repo.distinct_creators(session, category_id)
+        context["tags"] = repo.distinct_tags(session, category_id)
+    template = "partials/entry_list.html" if is_partial else "category_detail.html"
     return templates.TemplateResponse(request, template, context)
 
 
@@ -795,23 +809,24 @@ def search(
             creator=creator,
             tag=tag,
             sort_by="Title",
+            limit=8 if picker else None,
         )
-        if picker:
-            entries = entries[:8]
+    is_partial = wants_partial(request)
     context = {
         "entries": entries,
-        "categories": repo.list_categories(session),
-        "creators": repo.distinct_creators(session),
-        "tags": repo.distinct_tags(session),
         "query": q,
         "category_id": category_id,
         "selected_creator": creator,
         "selected_tag": tag,
         "picker": picker,
     }
-    if wants_partial(request) and picker:
+    if not is_partial:
+        context["categories"] = repo.list_categories(session)
+        context["creators"] = repo.distinct_creators(session)
+        context["tags"] = repo.distinct_tags(session)
+    if is_partial and picker:
         template = "partials/search_picker.html"
-    elif wants_partial(request):
+    elif is_partial:
         template = "partials/search_results.html"
     else:
         template = "search.html"
