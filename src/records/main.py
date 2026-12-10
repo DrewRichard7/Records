@@ -34,6 +34,7 @@ from records.auth import (
 from records import integrations
 from records import repo
 from records.db import UPLOAD_DIR, get_session, init_db
+from records.models import Entry
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -549,6 +550,15 @@ def listening_room(
     )
 
 
+def _pick_next_entry(
+    session: Session, *, category_id: int | None = None, exclude_id: int | None = None
+) -> tuple[Entry | None, bool]:
+    entry = repo.random_entry(session, category_id=category_id, exclude_id=exclude_id)
+    if entry is None and exclude_id is not None:
+        return repo.get_shelf_entry(session, exclude_id, category_id=category_id), True
+    return entry, False
+
+
 @app.get("/listening-room/spotlight", response_class=HTMLResponse)
 def listening_room_spotlight(
     request: Request,
@@ -558,11 +568,7 @@ def listening_room_spotlight(
 ):
     if category_id is not None and repo.get_category(session, category_id) is None:
         raise HTTPException(status_code=404, detail="Category not found")
-    entry = repo.random_entry(session, category_id=category_id, exclude_id=exclude_id)
-    exhausted = False
-    if entry is None and exclude_id is not None:
-        entry = repo.get_shelf_entry(session, exclude_id, category_id=category_id)
-        exhausted = True
+    entry, exhausted = _pick_next_entry(session, category_id=category_id, exclude_id=exclude_id)
     return templates.TemplateResponse(
         request,
         "partials/room_piece.html",
@@ -576,6 +582,7 @@ def broadsheet(request: Request, session: SessionDep):
     entry_count = sum(count for _, count in shelves)
     featured = repo.random_entry(session)
     recent = repo.recent_entries(session, limit=4)
+    now = datetime.now().astimezone()
     return templates.TemplateResponse(
         request,
         "broadsheet.html",
@@ -585,7 +592,7 @@ def broadsheet(request: Request, session: SessionDep):
             "shelves": shelves,
             "entry_count": entry_count,
             "recent": recent,
-            "today_label": datetime.now().astimezone().strftime("%B %d, %Y"),
+            "today_label": f"{now.strftime('%B')} {now.day}, {now.year}",
         },
     )
 
@@ -594,11 +601,7 @@ def broadsheet(request: Request, session: SessionDep):
 def broadsheet_featured(
     request: Request, session: SessionDep, exclude_id: Annotated[int | None, Query(gt=0)] = None
 ):
-    featured = repo.random_entry(session, exclude_id=exclude_id)
-    exhausted = False
-    if featured is None and exclude_id is not None:
-        featured = repo.get_shelf_entry(session, exclude_id)
-        exhausted = True
+    featured, exhausted = _pick_next_entry(session, exclude_id=exclude_id)
     return templates.TemplateResponse(
         request,
         "partials/table_feature.html",
@@ -631,6 +634,7 @@ def shelf(request: Request, session: SessionDep, category_id: Annotated[int | No
             "has_more": has_more,
             "next_offset": len(spines),
             "selected_entry": selected_entry,
+            "can_random": len(spines) > 1 or has_more,
         },
     )
 
@@ -680,11 +684,13 @@ def shelf_random(
 ):
     if repo.get_category(session, category_id) is None:
         raise HTTPException(status_code=404, detail="Category not found")
-    entry = repo.random_entry(session, category_id=category_id, exclude_id=exclude_id)
-    if entry is None and exclude_id is not None:
-        entry = repo.get_shelf_entry(session, exclude_id, category_id=category_id)
-    response = templates.TemplateResponse(request, "partials/spine_card.html", {"selected_entry": entry})
-    if entry is not None:
+    entry, exhausted = _pick_next_entry(session, category_id=category_id, exclude_id=exclude_id)
+    response = templates.TemplateResponse(
+        request,
+        "partials/spine_card.html",
+        {"selected_entry": entry, "can_random": bool(entry and not exhausted)},
+    )
+    if entry is not None and not exhausted:
         response.headers["HX-Trigger"] = json.dumps({"spine-pick": entry.id})
     return response
 

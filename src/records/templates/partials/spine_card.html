@@ -6,7 +6,7 @@
     <a class="button" href="/entries/new">Add an entry</a>
   </div>
 {% else %}
-  <article class="spine-inspect">
+  <article class="spine-inspect" data-inspected-entry-id="{{ selected_entry.id }}">
     <a class="spine-inspect-cover" href="/entries/{{ selected_entry.id }}" aria-label="Open {{ selected_entry.title }}">{{ render_cover(selected_entry, None, "md") }}</a>
     <div class="spine-inspect-text">
       <p class="room-registration">{{ selected_entry.category.name }} · #{{ "%03d"|format(selected_entry.id) }}</p>
@@ -21,7 +21,7 @@
     </div>
     <div class="room-actions spine-inspect-actions">
       <a class="button" href="/entries/{{ selected_entry.id }}">OPEN →</a>
-      <button class="button secondary" type="button" hx-get="/shelf/random?category_id={{ selected_entry.category_id }}&exclude_id={{ selected_entry.id }}" hx-target="#spine-card" hx-swap="innerHTML">PULL RANDOM ↻</button>
+      <button class="button secondary" type="button" data-refocus="spine-random" hx-get="/shelf/random?category_id={{ selected_entry.category_id }}&exclude_id={{ selected_entry.id }}" hx-target="#spine-card" hx-swap="innerHTML transition:true" hx-sync="#spine-card:replace"{% if can_random is defined and not can_random %} disabled{% endif %}>PULL RANDOM ↻</button>
     </div>
   </article>
 {% endif %}

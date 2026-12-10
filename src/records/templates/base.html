@@ -87,7 +87,7 @@
   <nav class="dock" aria-label="Quick navigation">
     <a class="dock-item" href="/"{% if current_path == "/" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌂</span><span class="dock-label">Home</span></a>
     <a class="dock-item" href="/search" data-open-search{% if current_path == "/search" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">⌕</span><span class="dock-label">Search</span></a>
-    <a class="dock-item" href="/categories"{% if current_path.startswith("/categories") or current_path in ["/shelf", "/listening-room", "/broadsheet"] %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">≡</span><span class="dock-label">Shelves</span></a>
+    <a class="dock-item" href="/categories"{% if current_path == "/categories" or current_path.startswith("/categories/") %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">≡</span><span class="dock-label">Shelves</span></a>
     <a class="dock-item dock-add" href="/entries/new"{% if current_path == "/entries/new" %} aria-current="page"{% endif %}><span class="dock-glyph" aria-hidden="true">+</span><span class="dock-label">Add</span></a>
   </nav>
   {% endif %}

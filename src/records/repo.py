@@ -352,10 +352,29 @@ def random_entry(
 
 
 def recent_cover_urls_by_category(session: Session, *, per_category: int = 3) -> dict[int, list[str]]:
+    ranked = (
+        select(
+            Entry.category_id,
+            Entry.image_url,
+            func.row_number()
+            .over(
+                partition_by=Entry.category_id,
+                order_by=(Entry.created_at.desc(), Entry.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(
+            or_(
+                col(Entry.image_url).ilike("http://%"),
+                col(Entry.image_url).ilike("https://%"),
+            )
+        )
+        .subquery()
+    )
     statement = (
-        select(Entry.category_id, Entry.image_url)
-        .where(Entry.image_url != "")
-        .order_by(Entry.category_id, Entry.created_at.desc(), Entry.id.desc())
+        select(ranked.c.category_id, ranked.c.image_url)
+        .where(ranked.c.rn <= per_category + 2)
+        .order_by(ranked.c.category_id, ranked.c.rn)
     )
     covers: dict[int, list[str]] = {}
     for category_id, url in session.exec(statement):

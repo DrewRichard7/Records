@@ -1,28 +1,26 @@
 {% from "partials/cover.html" import render_cover %}
-<section id="table-feature" class="broadsheet-feature" aria-live="polite">
-  <div class="broadsheet-feature-head">
-    <p class="broadsheet-eyebrow">On the Table</p>
-    {% if featured %}
-      <button class="broadsheet-shuffle" type="button" hx-get="/broadsheet/featured?exclude_id={{ featured.id }}" hx-target="#table-feature" hx-swap="outerHTML"{% if not can_shuffle %} disabled{% endif %}>ANOTHER ↻</button>
-    {% endif %}
-  </div>
+<div class="broadsheet-feature-head">
+  <p class="broadsheet-eyebrow">On the Table</p>
   {% if featured %}
-    <div class="broadsheet-feature-body">
-      <a class="broadsheet-feature-cover" href="/entries/{{ featured.id }}" aria-label="Open {{ featured.title }}">{{ render_cover(featured, None, "lg") }}</a>
-      <div class="broadsheet-feature-text">
-        <p class="broadsheet-kicker">{{ featured.category.name }} · No. {{ "%03d"|format(featured.id) }}</p>
-        <h2 class="broadsheet-headline">{{ featured.title }}</h2>
-        {% if featured.creator %}<p class="broadsheet-byline">by {{ featured.creator }}</p>{% endif %}
-        {% set tags = split_tags(featured.tags) %}
-        {% if tags %}
-          <div class="tag-strip compact">
-            {% for tag in tags %}<a class="tag" href="/search?tag={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
-          </div>
-        {% endif %}
-        <a class="broadsheet-read" href="/entries/{{ featured.id }}">Read entry →</a>
-      </div>
-    </div>
-  {% else %}
-    <p class="broadsheet-empty muted">The table is bare. <a href="/entries/new">Add the first entry →</a></p>
+    <button class="broadsheet-shuffle" type="button" data-refocus="broadsheet-shuffle" hx-get="/broadsheet/featured?exclude_id={{ featured.id }}" hx-target="#table-feature" hx-swap="innerHTML transition:true" hx-sync="#table-feature:replace"{% if not can_shuffle %} disabled{% endif %}>ANOTHER ↻</button>
   {% endif %}
-</section>
+</div>
+{% if featured %}
+  <div class="broadsheet-feature-body">
+    <a class="broadsheet-feature-cover" href="/entries/{{ featured.id }}" aria-label="Open {{ featured.title }}">{{ render_cover(featured, None, "lg") }}</a>
+    <div class="broadsheet-feature-text">
+      <p class="broadsheet-kicker">{{ featured.category.name }} · No. {{ "%03d"|format(featured.id) }}</p>
+      <h2 class="broadsheet-headline">{{ featured.title }}</h2>
+      {% if featured.creator %}<p class="broadsheet-byline">by {{ featured.creator }}</p>{% endif %}
+      {% set tags = split_tags(featured.tags) %}
+      {% if tags %}
+        <div class="tag-strip compact">
+          {% for tag in tags %}<a class="tag" href="/search?tag={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
+        </div>
+      {% endif %}
+      <a class="broadsheet-read" href="/entries/{{ featured.id }}">Read entry →</a>
+    </div>
+  </div>
+{% else %}
+  <p class="broadsheet-empty muted">The table is bare. <a href="/entries/new">Add the first entry →</a></p>
+{% endif %}

@@ -328,3 +328,75 @@ def test_archive_views_sql_query_budgets_under_auth(make_client, test_password: 
         assert resp.status_code == 200
         assert not any("appsetting" in q.lower() for q in queries), queries
         assert len(queries) <= max_queries, f"{path} ran {len(queries)} queries (budget {max_queries}): {queries}"
+
+
+def test_review_regressions_bounded_covers_dock_aria_live_regions_and_single_spine(make_client) -> None:
+    client = make_client(auth_enabled=False)
+    ids = _seed_curated_archive()
+
+    # 1. recent_cover_urls_by_category bounds rows per shelf via ROW_NUMBER() window function
+    with db.get_session() as session:
+        profile_pics = repo.create_category(session, name="Profile Pics")
+        assert profile_pics.id is not None
+        session.add(models.Entry(category_id=profile_pics.id, title="Avatar 1", image_url=""))
+        # Malformed http:// URL should still be skipped cleanly in favor of older valid covers
+        session.add(
+            models.Entry(
+                category_id=ids["books"],
+                title="Broken IPv6 Cover",
+                image_url="http://[::1",
+                created_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+                updated_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+            )
+        )
+        session.commit()
+
+        with record_sql_queries() as queries:
+            covers = repo.recent_cover_urls_by_category(session, per_category=3)
+
+    assert len(queries) == 1
+    assert "row_number()" in queries[0].lower()
+    assert covers[ids["books"]] == [
+        "https://covers.example/book-4.jpg",
+        "https://covers.example/book-3.jpg",
+        "https://covers.example/book-2.jpg",
+    ]
+
+    # 2. Listening Room blank sliver shows count, not false-positive "PDF" on "Profile Pics"
+    room_resp = client.get("/listening-room")
+    assert room_resp.status_code == 200
+    drawers_html = room_resp.text[room_resp.text.index("drawer-list") :]
+    assert ">PDF<" not in drawers_html
+    assert 'id="room-piece"' in room_resp.text
+    # Partial spotlight swaps innerHTML and does not duplicate the outer live region
+    spot_resp = client.get(f"/listening-room/spotlight?category_id={ids['books']}")
+    assert spot_resp.status_code == 200
+    assert 'id="room-piece"' not in spot_resp.text
+
+    # 3. Broadsheet partial does not duplicate outer live region, and date has no leading zero
+    broadsheet_resp = client.get("/broadsheet")
+    assert broadsheet_resp.status_code == 200
+    assert 'id="table-feature"' in broadsheet_resp.text
+    assert not re.search(r"[A-Z]+ 0\d, \d{4}", broadsheet_resp.text)
+    feat_resp = client.get("/broadsheet/featured")
+    assert feat_resp.status_code == 200
+    assert 'id="table-feature"' not in feat_resp.text
+
+    # 4. Dock Shelves link is only aria-current on /categories, not on curated views
+    for path in ["/listening-room", "/broadsheet", "/shelf"]:
+        resp = client.get(path)
+        assert 'href="/categories" aria-current="page"' not in resp.text
+    cat_resp = client.get("/categories")
+    assert 'href="/categories" aria-current="page"' in cat_resp.text
+
+    # 5. Single-entry shelf disables PULL RANDOM on initial render and on exhaustion without HX-Trigger
+    single_shelf = client.get(f"/shelf?category_id={ids['docs']}")
+    assert single_shelf.status_code == 200
+    assert "disabled" in single_shelf.text
+    with db.get_session() as session:
+        doc_entry = repo.list_entries(session, category_id=ids["docs"])[0]
+    exhausted_random = client.get(f"/shelf/random?category_id={ids['docs']}&exclude_id={doc_entry.id}")
+    assert exhausted_random.status_code == 200
+    assert "Turntable Manual" in exhausted_random.text
+    assert "disabled" in exhausted_random.text
+    assert "HX-Trigger" not in exhausted_random.headers
