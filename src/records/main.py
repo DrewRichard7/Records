@@ -64,6 +64,21 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 templates.env.filters["date"] = repo.format_datetime
 templates.env.globals["split_tags"] = repo.split_tags
+templates.env.globals["is_safe_http_url"] = repo.is_safe_http_url
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "img-src 'self' https: data:; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'none'; "
+        "form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
 
 
 def get_lan_ip() -> str | None:
@@ -206,6 +221,14 @@ async def require_login(request: Request, call_next):
     return redirect(f"/login?next={quote(next_url, safe='')}")
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    return response
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
@@ -225,6 +248,20 @@ def is_image_attachment(entry) -> bool:
 templates.env.globals["is_image_attachment"] = is_image_attachment
 
 
+def upload_matches_magic_bytes(content_type: str, header: bytes) -> bool:
+    if content_type == "image/jpeg":
+        return header.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/gif":
+        return header.startswith((b"GIF87a", b"GIF89a"))
+    if content_type == "image/webp":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    if content_type == "application/pdf":
+        return header.startswith(b"%PDF-")
+    return False
+
+
 def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
     if upload is None or not upload.filename:
         return None
@@ -239,13 +276,18 @@ def save_upload(upload: UploadFile | None) -> tuple[str, str, str] | None:
     size = 0
     too_large = False
     try:
+        first_chunk = upload.file.read(1024 * 1024)
+        if not upload_matches_magic_bytes(content_type, first_chunk[:12]):
+            raise HTTPException(status_code=400, detail="Upload contents do not match the declared file type")
         with target.open("wb") as output:
-            while chunk := upload.file.read(1024 * 1024):
+            chunk = first_chunk
+            while chunk:
                 size += len(chunk)
                 if size > MAX_UPLOAD_SIZE:
                     too_large = True
                     break
                 output.write(chunk)
+                chunk = upload.file.read(1024 * 1024)
     finally:
         upload.file.close()
     if too_large:
@@ -596,19 +638,24 @@ def create_entry(
     if not title.strip():
         raise HTTPException(status_code=400, detail="Entry title is required")
     saved_upload = save_upload(document)
-    entry = repo.create_entry(
-        session,
-        category_id=category_id,
-        title=title,
-        creator=creator,
-        notes=notes,
-        tags=tags,
-        source_url=source_url,
-        image_url=image_url,
-        document_filename=saved_upload[0] if saved_upload else "",
-        document_original_name=saved_upload[1] if saved_upload else "",
-        document_content_type=saved_upload[2] if saved_upload else "",
-    )
+    try:
+        entry = repo.create_entry(
+            session,
+            category_id=category_id,
+            title=title,
+            creator=creator,
+            notes=notes,
+            tags=tags,
+            source_url=source_url,
+            image_url=image_url,
+            document_filename=saved_upload[0] if saved_upload else "",
+            document_original_name=saved_upload[1] if saved_upload else "",
+            document_content_type=saved_upload[2] if saved_upload else "",
+        )
+    except ValueError as exc:
+        if saved_upload:
+            remove_upload(saved_upload[0])
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return redirect(f"/entries/{entry.id}")
 
 
@@ -666,21 +713,28 @@ def update_entry(
         raise HTTPException(status_code=404, detail="Entry not found")
     old_document_filename = current_entry.document_filename
     saved_upload = save_upload(document)
-    entry = repo.update_entry(
-        session,
-        entry_id,
-        category_id=category_id,
-        title=title,
-        creator=creator,
-        notes=notes,
-        tags=tags,
-        source_url=source_url,
-        image_url=image_url,
-        document_filename=saved_upload[0] if saved_upload else None,
-        document_original_name=saved_upload[1] if saved_upload else None,
-        document_content_type=saved_upload[2] if saved_upload else None,
-    )
+    try:
+        entry = repo.update_entry(
+            session,
+            entry_id,
+            category_id=category_id,
+            title=title,
+            creator=creator,
+            notes=notes,
+            tags=tags,
+            source_url=source_url,
+            image_url=image_url,
+            document_filename=saved_upload[0] if saved_upload else None,
+            document_original_name=saved_upload[1] if saved_upload else None,
+            document_content_type=saved_upload[2] if saved_upload else None,
+        )
+    except ValueError as exc:
+        if saved_upload:
+            remove_upload(saved_upload[0])
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if entry is None:
+        if saved_upload:
+            remove_upload(saved_upload[0])
         raise HTTPException(status_code=404, detail="Entry not found")
     if saved_upload:
         remove_upload(old_document_filename)
