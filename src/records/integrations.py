@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from dataclasses import dataclass
@@ -149,7 +150,10 @@ def lookup_book(title: str, creator: str) -> list[LookupCandidate]:
     if not query:
         return []
     search_text = " ".join(part for part in (title.strip(), creator.strip()) if part) or query
-    metadata_candidates = [*google_book_candidates(query), *open_library_candidates(title, creator)]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        google_future = executor.submit(google_book_candidates, query)
+        open_library_future = executor.submit(open_library_candidates, title, creator)
+        metadata_candidates = [*google_future.result(), *open_library_future.result()]
     candidates = book_source_candidates(metadata_candidates)
     if candidates:
         return candidates

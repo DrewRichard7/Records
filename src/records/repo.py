@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import contains_eager, selectinload
 from sqlmodel import Session, col, select
 
 from records.models import AppSetting, Category, Entry, utc_now
@@ -196,8 +197,9 @@ def list_entries(
         creator: str = "",
         tag: str = "",
         sort_by: str = "Title",
+        limit: int | None = None,
         ) -> list[Entry]:
-    statement = select(Entry).join(Category)
+    statement = select(Entry).join(Category).options(contains_eager(Entry.category))
 
     if category_id is not None:
         statement = statement.where(Entry.category_id == category_id)
@@ -248,10 +250,15 @@ def list_entries(
         else:
             statement = statement.order_by(sort_column, Entry.title)
 
+    if limit is not None and not tag_term:
+        statement = statement.limit(limit)
+
     entries = list(session.exec(statement))
     if tag_term:
         wanted_tag = tag_term.lower()
         entries = [entry for entry in entries if any(item.lower() == wanted_tag for item in split_tags(entry.tags))]
+        if limit is not None:
+            entries = entries[:limit]
     return entries
 
 
@@ -321,8 +328,13 @@ def delete_entry(session: Session, entry_id: int) -> bool:
 
 
 def recent_entries(session: Session, limit: int = 8) -> list[Entry]:
-    statement = select(Entry).order_by(Entry.created_at.desc()).limit(limit)
+    statement = select(Entry).order_by(Entry.created_at.desc()).limit(limit).options(selectinload(Entry.category))
     return list(session.exec(statement))
+
+
+def count_distinct_creators(session: Session) -> int:
+    statement = select(func.count(func.distinct(Entry.creator))).where(Entry.creator != "")
+    return session.exec(statement).one()
 
 
 def distinct_creators(session: Session, category_id: int | None = None) -> list[str]:
@@ -380,17 +392,21 @@ def tag_counts(session: Session, limit: int | None = None) -> list[tuple[str, in
     return ranked[:limit] if limit else ranked
 
 
-def collection_stats(session: Session) -> dict[str, int | str]:
+def collection_stats(
+    session: Session,
+    *,
+    ranked_tag_counts: list[tuple[str, int]] | None = None,
+) -> dict[str, int | str]:
     entry_count = count_entries(session)
     category_count = count_categories(session)
-    tags = tag_counts(session)
-    creator_count = len(distinct_creators(session))
+    tag_list = tag_counts(session) if ranked_tag_counts is None else ranked_tag_counts
+    creator_count = count_distinct_creators(session)
     file_count = count_entries_with_documents(session)
-    top_tag = tags[0][0] if tags else ""
+    top_tag = tag_list[0][0] if tag_list else ""
     return {
         "category_count": category_count,
         "entry_count": entry_count,
-        "tag_count": len(tags),
+        "tag_count": len(tag_list),
         "creator_count": creator_count,
         "file_count": file_count,
         "top_tag": top_tag,
